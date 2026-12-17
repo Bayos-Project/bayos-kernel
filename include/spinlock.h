@@ -22,6 +22,6 @@ typedef struct {
 		irqrestore(flags); \
 	} while (0)
 
-#define SPINLOCK_INIT {0}
+#define SPINLOCK_INIT (spinlock_t){ 0 }
 ;
 #endif // SPINLOCK_H

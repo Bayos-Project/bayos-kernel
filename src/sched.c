@@ -4,11 +4,13 @@
 #include <limine.h>
 #include <printk.h>
 #include <gdt.h>
+#include <spinlock.h>
+#include <smp.h>
 
 // globals
-// only modified with functions for it
+// protected by spinlock
 process_t *process_list = NULL;
-process_t *current_process = NULL;
+spinlock_t process_list_lock = SPINLOCK_INIT;
 
 // the init process
 // will always stay active to make sure the
@@ -90,48 +92,49 @@ void sched_init(void) {
 	init_process.pid = 0;
 	init_process.cr3 = read_cr3();
 	process_list = &init_process;
-	current_process = &init_process;
+	get_percpu()->current = &init_process;
 }
 
 //
 // this function will schedule a process
 // NOTE: this runs with interrupts disabled
+// this function should not modify the process list
 //
 cpu_status_t *schedule(cpu_status_t *context) {
-	process_t *old_process = current_process;
-	current_process->context = context;
-	if (current_process->status != DEAD && current_process->status != BLOCKED) {
-		current_process->status = READY;
+	process_t *old_process = get_percpu()->current;
+	get_percpu()->current->context = context;
+	if (get_percpu()->current->status != DEAD && get_percpu()->current->status != BLOCKED) {
+		get_percpu()->current->status = READY;
 	}
 
 	for (;;) {
-		process_t *prev_process = current_process;
-		if (current_process->next != NULL) {
-			current_process = current_process->next;
+		process_t *prev_process = get_percpu()->current;
+		if (get_percpu()->current->next != NULL) {
+			get_percpu()->current = get_percpu()->current->next;
 		} else {
-			current_process = process_list;
+			get_percpu()->current = process_list;
 		}
 
-		if (current_process != NULL &&
-		        (current_process->status == DEAD || current_process->status == BLOCKED)) {
+		if (get_percpu()->current != NULL &&
+		        (get_percpu()->current->status == DEAD || get_percpu()->current->status == BLOCKED)) {
 			// do nothing, kernel processes should run forever or take care of their own cleanup
 			// user processes should be reaped by wait eventually
 		} else {
-			current_process->status = RUNNING;
+			get_percpu()->current->status = RUNNING;
 			break;
 		}
 	}
 
-	if (current_process != old_process) {
+	if (get_percpu()->current != old_process) {
 		asm volatile("fxsave64 %0"  : "=m"(old_process->fpu_state) :: "memory");
-		asm volatile("fxrstor64 %0" :: "m"(current_process->fpu_state) : "memory");
+		asm volatile("fxrstor64 %0" :: "m"(get_percpu()->current->fpu_state) : "memory");
 	}
 
-	if (current_process->pid != 0) {
-		change_rsp0(current_process->kernel_stack + 0x1000);
+	if (get_percpu()->current->pid != 0) {
+		change_rsp0(get_percpu()->current->kernel_stack + 0x1000);
 	}
 
-	return current_process->context;
+	return get_percpu()->current->context;
 }
 
 void timer_tick(void) {
@@ -143,7 +146,8 @@ void yield(void) {
 }
 
 void insert_process(process_t *p) {
-	uint64_t flags = save_irqdisable();
+	uint64_t flags;
+	spinlock_irqsave(&process_list_lock, flags);
 
 	process_t *last = process_list;
 	while (last->next != NULL) {
@@ -152,7 +156,7 @@ void insert_process(process_t *p) {
 
 	last->next = p;
 
-	irqrestore(flags);
+	spinlock_irqrestore(&process_list_lock, flags);
 }
 
 void mark_current_proc_as_dead(void) {
@@ -165,7 +169,7 @@ void mark_current_proc_as_dead(void) {
 process_t *get_current_process(void) {
 	uint64_t flags = save_irqdisable();
 
-	process_t *proc = current_process;
+	process_t *proc = get_percpu()->current;
 
 	irqrestore(flags);
 
@@ -186,13 +190,18 @@ int get_unique_pid(void) {
 }
 
 void remove_process_from_list(process_t *p) {
+	uint64_t flags;
+	spinlock_irqsave(&process_list_lock, flags);
+
 	if (p == nullptr || process_list == nullptr) {
+		spinlock_irqrestore(&process_list_lock, flags);
 		return;
 	}
 
 	if (process_list == p) {
 		process_list = process_list->next;
 		p->next = nullptr;
+		spinlock_irqrestore(&process_list_lock, flags);
 		return;
 	}
 
@@ -202,27 +211,31 @@ void remove_process_from_list(process_t *p) {
 		if (current->next == p) {
 			current->next = p->next;
 			p->next = nullptr;
+			spinlock_irqrestore(&process_list_lock, flags);
 			return;
 		}
 
 		current = current->next;
 	}
+
+	spinlock_irqrestore(&process_list_lock, flags);
 }
 
 process_t *get_process_from_pid(int pid) {
-	unsigned long flags = save_irqdisable();
+	uint64_t flags;
+	spinlock_irqsave(&process_list_lock, flags);
 
 	process_t *curr = process_list;
 	while (curr != NULL) {
 		if (curr->pid == pid) {
-			irqrestore(flags);
+			spinlock_irqrestore(&process_list_lock, flags);
 			return curr;
 		}
 
 		curr = curr->next;
 	}
 
-	irqrestore(flags);
+	spinlock_irqrestore(&process_list_lock, flags);
 	return NULL;
 }
 

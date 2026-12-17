@@ -19,6 +19,7 @@
 #include <syscall.h>
 #include <keyboard.h>
 #include <console.h>
+#include <smp.h>
 
 __attribute__((used, section(".limine_requests")))
 static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(4);
@@ -110,6 +111,9 @@ void _start(void) {
 		hcf();
 	}
 	printk(QEMU_SERIAL | EARLY, "[OK] HEAP\n");
+
+	percpu_t pc;
+	init_percpu_here(&pc);
 
 	sched_init();
 	printk(QEMU_SERIAL | EARLY, "[OK] Scheduler\n");

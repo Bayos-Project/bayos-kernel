@@ -18,6 +18,7 @@
 #include <framebuffer.h>
 #include <pipe.h>
 #include <keyboard.h>
+#include <spinlock.h>
 
 extern void _syscall_handler;
 
@@ -36,7 +37,6 @@ void syscall_init(void) {
 	// this is somehow needed by mlibc
 	// for rtdl
 	wrmsr(0xC0000100, 0x2000);
-	wrmsr(0xC0000101, 0x2000);
 }
 
 errno_t vmm_to_errno(vmm_status_t st) {
@@ -307,7 +307,12 @@ static int64_t ps_syscall(ps_proc_t *buf, uint64_t max) {
 
 	uint64_t n = 0, total = 0;
 
-	uint64_t flags = save_irqdisable();
+	// this is not really nice
+	// but i believe this syscall will be removed once
+	// we have a filesystem so its fine for now
+extern spinlock_t process_list_lock;
+	uint64_t flags;
+	spinlock_irqsave(&process_list_lock, flags);
 	for (process_t *p = process_list; p; p = p->next, total++) {
 		if (n < max) {
 			memset(&kbuf[n], 0, sizeof(kbuf[n]));
@@ -319,7 +324,7 @@ static int64_t ps_syscall(ps_proc_t *buf, uint64_t max) {
 			n++;
 		}
 	}
-	irqrestore(flags);
+	spinlock_irqrestore(&process_list_lock, flags);
 
 	if (n > 0) {
 		memcpy(buf, kbuf, n * sizeof(ps_proc_t));
@@ -734,6 +739,7 @@ void get_program_name(const char path_buf[EXEC_PATH_MAX], char out[PROC_CMD_MAX]
 	out[i] = '\0';
 }
 
+// TODO: use spinlock for this
 static volatile uint32_t exec_busy = 0;
 static uint8_t exec_img[EXEC_MAX_TOTAL + 4096] __attribute__((aligned(16)));
 
@@ -821,6 +827,7 @@ static uint64_t execve_syscall(const char *path, char **argv, char **envp) {
 	vmm_status_t st = vmm_map_range(ba, cr3, 0x1000, 0, 0x2000, VMM_RW | VMM_XD | VMM_US);
 	MUTEX_UNLOCK(g_ba);
 	if (st != VMM_OK) {
+		// TODO: handle this properly
 		printk(QEMU_SERIAL, "[FAIL] Cant return from execve syscall\n");
 		asm volatile("cli; hlt");
 	}
@@ -831,6 +838,7 @@ static uint64_t execve_syscall(const char *path, char **argv, char **envp) {
 	elf_status_t e_st = elf_load(ba, cr3, elf, elf_size, &entry);
 	MUTEX_UNLOCK(g_ba);
 	if (e_st != ELF_OK) {
+		// TODO: handle this properly
 		printk(QEMU_SERIAL, "[FAIL] Cant return from execve syscall\n");
 		asm volatile("cli; hlt");
 	}

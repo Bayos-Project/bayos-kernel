@@ -6,6 +6,7 @@ semaphore_t *sem_create(semaphore_t *sem, int initial_count) {
 	sem->count = initial_count;
 	sem->wait_head = NULL;
 	sem->wait_tail = NULL;
+	sem->lock = SPINLOCK_INIT;
 
 	return sem;
 }
