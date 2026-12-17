@@ -1,6 +1,5 @@
 #include <sem.h>
 #include <sched.h>
-#include <io.h>
 #include <stddef.h>
 
 semaphore_t *sem_create(semaphore_t *sem, int initial_count) {
@@ -12,7 +11,8 @@ semaphore_t *sem_create(semaphore_t *sem, int initial_count) {
 }
 
 void sem_wait(semaphore_t *sem) {
-	uint64_t flags = save_irqdisable();
+	uint64_t flags;
+	spinlock_irqsave(&sem->lock, flags);
 
 	sem->count--;
 
@@ -26,29 +26,31 @@ void sem_wait(semaphore_t *sem) {
 			sem->wait_head = get_current_process();
 		}
 		sem->wait_tail = get_current_process();
-		irqrestore(flags);
+		spinlock_irqrestore(&sem->lock, flags);
 		yield();
 		return;
 	}
 
-	irqrestore(flags);
+	spinlock_irqrestore(&sem->lock, flags);
 }
 
 int sem_trywait(semaphore_t *sem) {
-	uint64_t flags = save_irqdisable();
+	uint64_t flags;
+	spinlock_irqsave(&sem->lock, flags);
 
 	if (sem->count > 0) {
 		sem->count--;
-		irqrestore(flags);
+		spinlock_irqrestore(&sem->lock, flags);
 		return 1;
 	}
 
-	irqrestore(flags);
+	spinlock_irqrestore(&sem->lock, flags);
 	return 0;
 }
 
 void sem_signal(semaphore_t *sem) {
-	uint64_t flags = save_irqdisable();
+	uint64_t flags;
+	spinlock_irqsave(&sem->lock, flags);
 
 	sem->count++;
 
@@ -60,5 +62,5 @@ void sem_signal(semaphore_t *sem) {
 		woken->status = READY;
 	}
 
-	irqrestore(flags);
+	spinlock_irqrestore(&sem->lock, flags);
 }

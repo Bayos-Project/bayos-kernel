@@ -2,11 +2,13 @@
 #define SEM_H
 
 #include <sched.h>
+#include <spinlock.h>
 
 typedef struct {
 	int count;
 	process_t *wait_head;
 	process_t *wait_tail;
+	spinlock_t lock;
 } semaphore_t;
 
 semaphore_t *sem_create(semaphore_t *sem, int initial_count);
