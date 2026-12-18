@@ -4,6 +4,10 @@
 #include <printk.h>
 #include <stdbool.h>
 
+// TODO: we need to somehow make sure
+// not more than one processor
+// uses one page table at the same time
+
 struct limine_hhdm_response *hhdm_response = NULL;
 static uint64_t hhdm_offset = 0;
 
@@ -124,6 +128,7 @@ vmm_status_t vmm_map(bitmap_allocator_t *ba, uint64_t phys_pml4, uint64_t virt, 
 		/* doesn't need to be marked as invalid (like in unmap) because the CPU
 		 * only caches present entries, need to invalidate only when entries get
 		 * set as not present */
+		// TODO: Do the other cores need to be notified that the page tables have changed?
 		return VMM_OK;
 	}
 }

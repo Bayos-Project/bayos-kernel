@@ -6,4 +6,9 @@
 int8_t gdt_init(void);
 void change_rsp0(void *);
 
+void load_gdt(void);
+void reload_segments(void);
+
+void add_tss_and_load(uint64_t cpu_id);
+
 #endif

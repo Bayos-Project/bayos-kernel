@@ -2,6 +2,8 @@
 #include <printk.h>
 #include <io.h>
 
+// TODO: improve this function
+// for now this really sucks
 void exception_handler(uint64_t num, uint64_t err, iret_frame_t *frame) {
 	printk(QEMU_SERIAL | EARLY, "exception 0x%x occured\nError: 0x%x\n", num, err);
 
@@ -56,11 +58,15 @@ void spurious_irq15_handler(iret_frame_t *frame) {
 	outb(0x20, 0x20);
 }
 
+static volatile idtr_t idtr;
+
+void load_idtr(void) {
+	asm volatile("lidt %0" : : "m"(idtr) : "memory");
+}
+
 void exceptions_init(void) {
-	idtr_t idtr = {
-		sizeof(idt) - 1,
-		idt,
-	};
+	idtr.size = sizeof(idt) - 1;
+	idtr.idt = idt;
 
 	for (int i = 0; i < 32; i++) {
 		if (i == 0x8) {
@@ -73,5 +79,5 @@ void exceptions_init(void) {
 	idt_set_descriptor(0x27, (uintptr_t)&spurious_handler, 0x8e, 0);
 	idt_set_descriptor(0x2f, (uintptr_t)&spurious_irq15_handler, 0x8e, 0);
 
-	asm volatile("lidt %0" : : "m"(idtr) : "memory");
+	load_idtr();
 }

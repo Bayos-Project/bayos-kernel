@@ -1,6 +1,7 @@
 #include <gdt.h>
+#include <smp.h>
 
-static uint8_t kernel_stack[0x1000] __attribute__((aligned(16)));
+static uint8_t kernel_stack[MAX_CPUS][0x1000] __attribute__((aligned(16)));
 
 /* GDT Descriptor (GDTR) points to the GDT which will be loaded via asm
  * in load_gdt(). See: https://wiki.osdev.org/Global_Descriptor_Table#GDTR */
@@ -85,19 +86,19 @@ __attribute__((packed)) struct gdt_gdt {
 	struct gdt_tss_descriptor tss;
 	struct gdt_seg_descriptor user_data;
 	struct gdt_seg_descriptor user_code;
+	struct gdt_tss_descriptor bsp_tss[MAX_CPUS - 1];
 };
-_Static_assert(sizeof(struct gdt_gdt) == 56, "GDT size faulty (!= 56)!");
 
 /* The GDTR itself */
 static struct gdt_gdtr gdtr;
 static struct gdt_tss tss;
 static struct gdt_gdt gdt;
 
-static void load_gdt(void) {
+void load_gdt(void) {
 	__asm__ volatile("lgdt %0" : : "m"(gdtr) : "memory");
 }
 
-static void reload_segments(void) {
+void reload_segments(void) {
 	/* Kernel Data Segment begins at offset 0x10. Data Segments need to point to
 	 * 0x10 now */
 	__asm__ volatile(
@@ -122,16 +123,27 @@ static void reload_segments(void) {
 	    :
 	    : "rax", "memory");
 
-	__asm__ volatile(
-	    "mov $0x18, %%ax\n\t"
-	    "ltr %%ax"
-	    :
-	    :
-	    : "ax", "memory");
 }
 
 void change_rsp0(void *stack) {
 	tss.rsp[0] = (uint64_t)stack;
+}
+
+struct gdt_tss bsp_tss[MAX_CPUS - 1];
+
+void add_tss_and_load(uint64_t cpu_id) {
+	cpu_id--;
+
+	gdt.bsp_tss[cpu_id] = generate_tss_entry(0x89, 0x0, (uint64_t)&bsp_tss[cpu_id], sizeof(struct gdt_tss) - 1);
+	bsp_tss[cpu_id].ist[0] = (uint64_t)(kernel_stack[cpu_id + 1] + sizeof(kernel_stack[0]));
+
+	uint16_t idx = 0x38 + (cpu_id * 0x10);
+	__asm__ volatile(
+	   "mov %0, %%ax\n\t"
+	    "ltr %%ax"
+	    :
+	    : "r"(idx)
+	    : "ax", "memory");
 }
 
 int8_t gdt_init(void) {
@@ -142,7 +154,7 @@ int8_t gdt_init(void) {
 	gdt.kernel_data = generate_entry(0x93, 0xC);
 	/* TSS */
 	gdt.tss = generate_tss_entry(0x89, 0x0, (uint64_t)&tss, sizeof(tss) - 1);
-	tss.ist[0] = (uint64_t)(kernel_stack + sizeof(kernel_stack));
+	tss.ist[0] = (uint64_t)(kernel_stack[0] + sizeof(kernel_stack[0]));
 	/* User Data Segment; Access: */
 	gdt.user_data = generate_entry(0xF3, 0xC);
 	/* User Code Segment */
@@ -155,6 +167,13 @@ int8_t gdt_init(void) {
 
 	load_gdt();
 	reload_segments();
+
+	__asm__ volatile(
+	    "mov $0x18, %%ax\n\t"
+	    "ltr %%ax"
+	    :
+	    :
+	    : "ax", "memory");
 
 	return 0;
 }

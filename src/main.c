@@ -42,16 +42,20 @@ volatile struct limine_hhdm_request hhdm_request = {
 	.revision = 0,
 };
 
+__attribute__((used, section(".limine_requests")))
+volatile struct limine_mp_request mp_request = {
+	.id = LIMINE_MP_REQUEST_ID,
+	.revision = 0,
+	.flags = LIMINE_MP_REQUEST_X86_64_X2APIC,
+};
+
 __attribute__((used, section(".limine_requests_start")))
 static volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
-// Halt and catch fire function.
-static void hcf(void) {
-	asm("cli; hlt");
-}
+#define hcf() asm volatile("cli; hlt");
 
 // this function sets up the syscall interface
 // sets up the memory for the userspace program
@@ -103,6 +107,8 @@ void _start(void) {
 
 	printk(QEMU_SERIAL | EARLY, "[OK] VMM\n");
 
+	// TODO: build our own page table
+	// so we can reclaim the limine memory
 	uint64_t pml4;
 	__asm__ volatile("mov %%cr3, %0" : "=r"(pml4) : : "memory");
 	heap_t kheap;
@@ -148,6 +154,11 @@ void _start(void) {
 	asm volatile("sti");
 
 	setup_enter_userspace_proc();
+
+	// we bring up smp now
+	// we could also do it earlier but most of the kernel initialization 
+	// does not really benefit from smp, so it does not matter
+	bring_up_cores(mp_request.response);
 
 	for (;;)
 		// since we have no use for our timeslice, just yield

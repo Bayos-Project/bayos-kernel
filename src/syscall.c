@@ -286,7 +286,7 @@ static uint64_t fdflags_syscall(uint64_t fd, uint64_t cmd, uint64_t val, uint64_
 static uint64_t sleep_syscall(uint64_t ms) {
 	uint64_t end = get_ticks_ms() + ms;
 	while (get_ticks_ms() < end) {
-		__asm__ volatile("sti\n\t" "hlt" : : : "memory");
+		yield();
 	}
 	return 0;
 }

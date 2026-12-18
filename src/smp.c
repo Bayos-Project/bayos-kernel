@@ -1,5 +1,12 @@
 #include <smp.h>
 #include <io.h>
+#include <kheap.h>
+#include <stdint.h>
+#include <printk.h>
+#include <gdt.h>
+#include <interrupts.h>
+#include <syscall.h>
+#include <fpu.h>
 
 #define GS_BASE 0xC0000101
 
@@ -13,3 +20,61 @@ percpu_t *get_percpu(void) {
 	asm volatile("movq %%gs:0, %0" : "=r"(pc));
 	return pc;
 }
+
+static percpu_t bsp_percpu[MAX_CPUS];
+
+static void run_on_all_bsp(struct limine_mp_info *cpu) {
+	// first reload the gdt
+	load_gdt();
+	reload_segments();
+
+	// then init the percpu struct
+	init_percpu_here((percpu_t*)cpu->extra_argument);
+
+	// next add a tss entry
+	add_tss_and_load(get_percpu()->id);
+	
+	// then load the idt
+	// every core gets the same idt for now
+	load_idtr();
+
+	fpu_init();
+	syscall_init();
+
+	asm volatile("sti");
+	for (;;) {
+		asm volatile("pause");
+	}
+}
+
+static void run_on_main_cpu(struct limine_mp_info *cpu) {
+}
+
+void bring_up_cores(struct limine_mp_response *lmp) {
+	if (!lmp)
+		// this basically means we only have on core
+		return;
+
+	uint64_t cpu_count = lmp->cpu_count;
+	printk(QEMU_SERIAL, "Number of CPUs: 0x%x\n", cpu_count);
+
+	for (uint64_t i = 0, id = 0; i < cpu_count && i < MAX_CPUS; i++) {
+		struct limine_mp_info *cpu = lmp->cpus[i];
+
+		if (cpu->lapic_id == lmp->bsp_lapic_id) {
+			// this has to have an id smaller
+			// than 256
+			// otherwise it does not get initialized
+			// but still used
+			get_percpu()->id = 0;
+			run_on_main_cpu(cpu);
+			continue;
+		}
+
+		bsp_percpu[i].id = ++id;
+
+		cpu->extra_argument = (uint64_t)&bsp_percpu[i];
+		__atomic_store_n(&cpu->goto_address, run_on_all_bsp, __ATOMIC_SEQ_CST);
+	}
+}
+
