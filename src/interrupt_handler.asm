@@ -5,14 +5,10 @@ extern timer_tick
 extern syscall_handler
 extern keyboard_irq
 
+extern lapic_eoi
+
 global timer_int_handler
 timer_int_handler:
-	; acknowledge the interrupt
-	push rax
-	mov al, 0x20
-	out 0x20, al
-	pop rax
-
 	; store all registers on stack
 	push rax
 	push rbx
@@ -29,6 +25,8 @@ timer_int_handler:
 	push r13
 	push r14
 	push r15
+
+	call lapic_eoi
 
 	; timer_tick is now independend so it need to be called
 	call timer_tick
@@ -100,12 +98,6 @@ __cr3_equal:
 
 global keyboard_int_handler
 keyboard_int_handler:
-	; acknowledge the interrupt
-	push rax
-	mov al, 0x20
-	out 0x20, al
-	pop rax
-
 	; store all registers on stack
 	push rax
 	push rbx
@@ -122,6 +114,8 @@ keyboard_int_handler:
 	push r13
 	push r14
 	push r15
+
+	call lapic_eoi
 
 	call keyboard_irq
 

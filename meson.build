@@ -88,6 +88,7 @@ c_srcs = files(
   'src/keyboard.c',
   'src/console.c',
   'src/smp.c',
+  'src/apic.c',
 )
 
 nasm_gen = generator(nasm,

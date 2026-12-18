@@ -149,7 +149,6 @@ void keyboard_init(void) {
 	pipe_create(&kb_pipe, kb_buff, 256);
 	pipe_create(&kb_pipe_raw, kb_raw_buf, 256);
 	idt_set_descriptor(0x21, (uintptr_t)&keyboard_int_handler, 0x8E, 0);
-	outb(0x21, inb(0x21) & ~(1ULL << 1ULL));
 }
 
 static bool isalpha(unsigned char c) {

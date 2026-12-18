@@ -27,62 +27,16 @@ void sched_init(void) {
 	// first we need to set up a timer interrupt, so
 	// we can even create a preemptive scheduler
 	//
-	// i dont wanna bother with acpi right now, so we are just going to use
-	// the legacy pit. it is still present on almost all new systems
-	// this is why we need to use revision4. revision6 doesnt leave the lapic
-	// in a state we can use, so we would need to reconfigure it
-	//
-	// the timer should trigger an interupt every 10ms
-	//
-	// but first we need to install an intterupt handler
-	// and remap the pic
-	//
+	// add the handler functions to the idt
 	idt_set_descriptor(0x20, (uintptr_t)&timer_int_handler, 0x8e, 0);
 	idt_set_descriptor(0x81, (uintptr_t)&yield_int_handler, 0x8e, 0);
-
-#define PIT_CHANNEL0 0x40
-#define PIT_COMMAND 0x43
-
-#define PIC1_CMD  0x20
-#define PIC1_DATA 0x21
-#define PIC2_CMD  0xA0
-#define PIC2_DATA 0xA1
-
-#define ICW1_INIT  0x10
-#define ICW1_ICW4  0x01
-#define ICW4_8086  0x01
-
-	outb(PIC1_CMD, ICW1_INIT | ICW1_ICW4);
-	io_wait();
-	outb(PIC2_CMD, ICW1_INIT | ICW1_ICW4);
-	io_wait();
-
-	outb(PIC1_DATA, 0x20);
-	io_wait();
-	outb(PIC2_DATA, 0x28);
-	io_wait();
-
-	outb(PIC1_DATA, 0x04);
-	io_wait();
-	outb(PIC2_DATA, 0x02);
-	io_wait();
-
-	outb(PIC1_DATA, ICW4_8086);
-	io_wait();
-	outb(PIC2_DATA, ICW4_8086);
-	io_wait();
-
-	outb(PIC1_DATA, ~1);
-	io_wait();
-	outb(PIC2_DATA, 0xff);
-	io_wait();
-
-	// configure the timer
-	uint16_t divisor = (uint16_t)(1193182 / TIMER_HZ);
-
-	outb(PIT_COMMAND, 0x36);
-	outb(PIT_CHANNEL0, divisor & 0xff);
-	outb(PIT_CHANNEL0, (divisor >> 8) & 0xff);
+	// mask the legacy pic. it could be limine already does this
+	// but we can do it anyways
+#define PIC1_DATA (0x21)
+#define PIC2_DATA (0xa1)
+#define PIC_MASK (0xff)
+	outb(PIC1_DATA, PIC_MASK);
+	outb(PIC2_DATA, PIC_MASK);
 
 	// now as soon as we enable interrupts, one will fire every 10ms
 

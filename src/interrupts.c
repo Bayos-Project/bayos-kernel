@@ -4,6 +4,8 @@
 
 // TODO: improve this function
 // for now this really sucks
+// it kinda breaks for multiple cores
+// and does not handle userspace faults
 void exception_handler(uint64_t num, uint64_t err, iret_frame_t *frame) {
 	printk(QEMU_SERIAL | EARLY, "exception 0x%x occured\nError: 0x%x\n", num, err);
 
@@ -52,12 +54,6 @@ void spurious_handler(iret_frame_t *frame) {
 	(void)frame;
 }
 
-__attribute__((interrupt))
-void spurious_irq15_handler(iret_frame_t *frame) {
-	(void)frame;
-	outb(0x20, 0x20);
-}
-
 static volatile idtr_t idtr;
 
 void load_idtr(void) {
@@ -76,8 +72,7 @@ void exceptions_init(void) {
 		}
 	}
 
-	idt_set_descriptor(0x27, (uintptr_t)&spurious_handler, 0x8e, 0);
-	idt_set_descriptor(0x2f, (uintptr_t)&spurious_irq15_handler, 0x8e, 0);
+	idt_set_descriptor(0xff, (uintptr_t)&spurious_handler, 0x8e, 0);
 
 	load_idtr();
 }

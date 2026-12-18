@@ -20,9 +20,10 @@
 #include <keyboard.h>
 #include <console.h>
 #include <smp.h>
+#include <apic.h>
 
 __attribute__((used, section(".limine_requests")))
-static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(4);
+static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(6);
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_framebuffer_request framebuffer_request = {
@@ -144,6 +145,9 @@ void _start(void) {
 
 	fpu_init();
 	printk(QEMU_SERIAL | EARLY, "[OK] FPU\n");
+
+	apic_init();
+	printk(QEMU_SERIAL | EARLY, "[OK] APIC\n");
 
 	// as soon as the scheduler is started
 	// we should only use the global version of things
