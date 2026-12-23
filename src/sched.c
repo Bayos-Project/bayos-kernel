@@ -55,44 +55,53 @@ void sched_init(void) {
 // this function should not modify the process list
 //
 cpu_status_t *schedule(cpu_status_t *context) {
-	process_t *old_process = get_percpu()->current;
-	get_percpu()->current->context = context;
-	if (get_percpu()->current->status != DEAD && get_percpu()->current->status != BLOCKED) {
-		get_percpu()->current->status = READY;
+	// was the process already started once
+	if (get_percpu()->current && 
+		!get_percpu()->current->started)
+		get_percpu()->current->started = 1;
+
+	// TODO: make sure we have a ready process when waiting here
+	uint64_t flags;
+	spinlock_irqsave(&process_list_lock, flags);
+	process_t *old = get_percpu()->current;
+	if (old) {
+		old->context = context;
+		asm volatile("fxsave64 %0"  : "=m"(old->fpu_state) :: "memory");
+		if (old->status != DEAD && old->status != BLOCKED)
+			old->status = READY;
 	}
 
 	for (;;) {
-		process_t *prev_process = get_percpu()->current;
-		if (get_percpu()->current->next != NULL) {
+		process_t *prev = get_percpu()->current;
+		if (prev && prev->next != NULL)
 			get_percpu()->current = get_percpu()->current->next;
-		} else {
+		else
 			get_percpu()->current = process_list;
-		}
 
-		if (get_percpu()->current != NULL &&
-		        (get_percpu()->current->status == DEAD || get_percpu()->current->status == BLOCKED)) {
-			// do nothing, kernel processes should run forever or take care of their own cleanup
-			// user processes should be reaped by wait eventually
+		if (get_percpu()->current && 
+			(get_percpu()->current->status == DEAD || get_percpu()->current->status == BLOCKED)) {
+
 		} else {
 			get_percpu()->current->status = RUNNING;
 			break;
 		}
 	}
 
-	if (get_percpu()->current != old_process) {
-		asm volatile("fxsave64 %0"  : "=m"(old_process->fpu_state) :: "memory");
-		asm volatile("fxrstor64 %0" :: "m"(get_percpu()->current->fpu_state) : "memory");
-	}
+	asm volatile("fxrstor64 %0" :: "m"(get_percpu()->current->fpu_state) : "memory");
 
-	if (get_percpu()->current->pid != 0) {
+	if (get_percpu()->current->pid != 0)
 		change_rsp0(get_percpu()->current->kernel_stack + 0x1000);
-	}
 
 	return get_percpu()->current->context;
+	// spinlock is freed later, right before iretq
+	// this gives the current processor enough time
+	// return before annother bsp selects its old
+	// process
 }
 
 void timer_tick(void) {
-	g_ticks++;
+	if (get_percpu()->id == 0)
+		g_ticks++;
 }
 
 void yield(void) {

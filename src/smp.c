@@ -7,6 +7,7 @@
 #include <interrupts.h>
 #include <syscall.h>
 #include <fpu.h>
+#include <apic.h>
 
 #define GS_BASE 0xC0000101
 
@@ -21,6 +22,7 @@ percpu_t *get_percpu(void) {
 	return pc;
 }
 
+// TODO: allocate this on the heap
 static percpu_t bsp_percpu[MAX_CPUS];
 
 static void run_on_all_bsp(struct limine_mp_info *cpu) {
@@ -38,25 +40,36 @@ static void run_on_all_bsp(struct limine_mp_info *cpu) {
 	// every core gets the same idt for now
 	load_idtr();
 
+	// some things for userspace
 	fpu_init();
 	syscall_init();
 
+	// init the lapic timer
+	lapic_timer_start();
+
 	asm volatile("sti");
 	for (;;) {
-		asm volatile("pause");
+		asm volatile("hlt");
 	}
 }
 
 static void run_on_main_cpu(struct limine_mp_info *cpu) {
 }
 
+static volatile uint64_t num_of_cores_v;
+
 void bring_up_cores(struct limine_mp_response *lmp) {
-	if (!lmp)
+	if (!lmp) {
 		// this basically means we only have on core
+		printk(QEMU_SERIAL | FB, "ERROR: no smp info\n");
+		asm volatile("cli; hlt");
 		return;
+	}
 
 	uint64_t cpu_count = lmp->cpu_count;
 	printk(QEMU_SERIAL, "Number of CPUs: 0x%x\n", cpu_count);
+
+	num_of_cores_v = cpu_count;
 
 	for (uint64_t i = 0, id = 0; i < cpu_count && i < MAX_CPUS; i++) {
 		struct limine_mp_info *cpu = lmp->cpus[i];
@@ -78,3 +91,6 @@ void bring_up_cores(struct limine_mp_response *lmp) {
 	}
 }
 
+uint64_t num_of_cores(void) {
+	return num_of_cores_v;
+}

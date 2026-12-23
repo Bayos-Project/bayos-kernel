@@ -19,6 +19,7 @@
 #include <pipe.h>
 #include <keyboard.h>
 #include <spinlock.h>
+#include <smp.h>
 
 extern void _syscall_handler;
 
@@ -654,9 +655,10 @@ static uint64_t fork_syscall(void) {
 	new_proc->context = &context;
 
 	fpu_state_init(new_proc->fpu_state);
-
+	
 	insert_process(new_proc);
-	yield();
+	while(!__atomic_load_n(&new_proc->started, __ATOMIC_ACQUIRE))
+		yield();
 
 	return (uint64_t)new_proc->pid;
 

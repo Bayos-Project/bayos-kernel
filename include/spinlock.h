@@ -22,6 +22,14 @@ typedef struct {
 		irqrestore(flags); \
 	} while (0)
 
+#define spinlock_trylock(x) \
+	({ \
+		__atomic_exchange_n(&(x)->lock, 1, __ATOMIC_ACQUIRE) ? 0 : 1; \
+	})
+
+#define spinlock_release(x) \
+	__atomic_store_n(&(x)->lock, 0, __ATOMIC_RELEASE);
+
 #define SPINLOCK_INIT (spinlock_t){ 0 }
 ;
 #endif // SPINLOCK_H

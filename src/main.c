@@ -64,6 +64,8 @@ static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARK
 // and jumps to the entry (the process becomes the init process)
 void setup_enter_userspace_proc(void);
 
+extern process_t init_process;
+
 void _start(void) {
 	if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
 		hcf();
@@ -157,12 +159,9 @@ void _start(void) {
 	// this line starts the scheduler
 	asm volatile("sti");
 
-	setup_enter_userspace_proc();
-
-	// we bring up smp now
-	// we could also do it earlier but most of the kernel initialization 
-	// does not really benefit from smp, so it does not matter
 	bring_up_cores(mp_request.response);
+
+	setup_enter_userspace_proc();
 
 	for (;;)
 		// since we have no use for our timeslice, just yield
@@ -269,11 +268,7 @@ void setup_enter_userspace_proc(void) {
 
 	syscall_init();
 
-	// finally insert the process
 	insert_process(proc);
-	// the process is guaranteed to be behind us in the schedule list
-	// we yield now to keep the stack
-	// the new process will be scheduled before this stack is lost
-	// we have to do this to keep the context valid
-	yield();
+	while(!__atomic_load_n(&proc->started, __ATOMIC_ACQUIRE))
+		yield();
 }

@@ -1,6 +1,7 @@
 #include <gdt.h>
 #include <smp.h>
 
+// TODO: allocate this on the heap for all but the main bsp
 static uint8_t kernel_stack[MAX_CPUS][0x1000] __attribute__((aligned(16)));
 
 /* GDT Descriptor (GDTR) points to the GDT which will be loaded via asm
@@ -125,11 +126,17 @@ void reload_segments(void) {
 
 }
 
-void change_rsp0(void *stack) {
-	tss.rsp[0] = (uint64_t)stack;
-}
-
+// TODO: allocate this on the heap for all but the main core
 struct gdt_tss bsp_tss[MAX_CPUS - 1];
+
+void change_rsp0(void *stack) {
+	uint64_t id = get_percpu()->id;
+
+	if (id == 0)
+		tss.rsp[0] = (uint64_t)stack;
+	else 
+		bsp_tss[id - 1].rsp[0] = (uint64_t)stack;
+}
 
 void add_tss_and_load(uint64_t cpu_id) {
 	cpu_id--;

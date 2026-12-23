@@ -65,6 +65,8 @@ typedef struct process_t {
 
 	char cmd[PROC_CMD_MAX];
 
+	int started;
+
 	// user space exclusive members
 	uintptr_t mmap_next;
 	anon_block_t *anon_head;

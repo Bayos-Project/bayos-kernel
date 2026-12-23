@@ -7,6 +7,8 @@ extern keyboard_irq
 
 extern lapic_eoi
 
+extern process_list_lock
+
 global timer_int_handler
 timer_int_handler:
 	; store all registers on stack
@@ -62,6 +64,8 @@ __do_schedule:
 	mov r15, rax
 
 	call get_current_process
+	cmp rax, 0
+	je __cr3_equal
 	; returns a pointer to the current process
 	; first member is cr3 -> pointer points to process cr3
 	mov rdx, [rax]
@@ -93,6 +97,8 @@ __cr3_equal:
 	pop rbx
 	pop rax
 
+	; release the spinlock
+	mov dword [process_list_lock], 0
 	; return to the context we just selected
 	iretq
 

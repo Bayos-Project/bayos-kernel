@@ -10,6 +10,7 @@ typedef struct percpu {
 	struct percpu *self;
 	process_t *current;
 	uint64_t id;
+	
 } percpu_t;
 
 // initialize the percpu struct on the current cpu
