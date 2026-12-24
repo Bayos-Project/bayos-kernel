@@ -22,9 +22,6 @@ percpu_t *get_percpu(void) {
 	return pc;
 }
 
-// TODO: allocate this on the heap
-static percpu_t bsp_percpu[MAX_CPUS];
-
 static void run_on_all_bsp(struct limine_mp_info *cpu) {
 	// first reload the gdt
 	load_gdt();
@@ -47,10 +44,8 @@ static void run_on_all_bsp(struct limine_mp_info *cpu) {
 	// init the lapic timer
 	lapic_timer_start();
 
-	asm volatile("sti");
-	for (;;) {
-		asm volatile("hlt");
-	}
+	get_percpu()->current = NULL;
+	idle_loop();
 }
 
 static void run_on_main_cpu(struct limine_mp_info *cpu) {
@@ -71,7 +66,15 @@ void bring_up_cores(struct limine_mp_response *lmp) {
 
 	num_of_cores_v = cpu_count;
 
-	for (uint64_t i = 0, id = 0; i < cpu_count && i < MAX_CPUS; i++) {
+	percpu_t *bsp_percpu = kmalloc(sizeof(percpu_t) * cpu_count);
+	int res = allocate_gdt_structures(cpu_count);
+	if (res || !bsp_percpu) {
+		printk(QEMU_SERIAL | FB, "ERROR: could not allocate structures for cpus\n");
+		asm volatile("cli; hlt");
+		return;
+	}
+
+	for (uint64_t i = 0, id = 0; i < cpu_count; i++) {
 		struct limine_mp_info *cpu = lmp->cpus[i];
 
 		if (cpu->lapic_id == lmp->bsp_lapic_id) {

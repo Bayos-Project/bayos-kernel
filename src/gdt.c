@@ -1,8 +1,10 @@
 #include <gdt.h>
 #include <smp.h>
+#include <kheap.h>
+#include <memory.h>
 
-// TODO: allocate this on the heap for all but the main bsp
-static uint8_t kernel_stack[MAX_CPUS][0x1000] __attribute__((aligned(16)));
+static uint8_t kernel_stack[0x1000] __attribute__((aligned(16)));
+static uint8_t *bsp_kernel_stacks;
 
 /* GDT Descriptor (GDTR) points to the GDT which will be loaded via asm
  * in load_gdt(). See: https://wiki.osdev.org/Global_Descriptor_Table#GDTR */
@@ -87,7 +89,8 @@ __attribute__((packed)) struct gdt_gdt {
 	struct gdt_tss_descriptor tss;
 	struct gdt_seg_descriptor user_data;
 	struct gdt_seg_descriptor user_code;
-	struct gdt_tss_descriptor bsp_tss[MAX_CPUS - 1];
+	// i dont think anybody has more cpu cores than this
+	struct gdt_tss_descriptor bsp_tss[0x200];
 };
 
 /* The GDTR itself */
@@ -126,8 +129,19 @@ void reload_segments(void) {
 
 }
 
-// TODO: allocate this on the heap for all but the main core
-struct gdt_tss bsp_tss[MAX_CPUS - 1];
+static struct gdt_tss *bsp_tss;
+
+int allocate_gdt_structures(uint64_t cpu_count) {
+	cpu_count++;
+	bsp_tss = kmalloc(sizeof(struct gdt_tss) * cpu_count);
+	bsp_kernel_stacks = kmalloc(0x1000 * cpu_count);
+	int res = (!bsp_tss || !bsp_kernel_stacks);
+	if (bsp_tss)
+		memset(bsp_tss, 0, sizeof(struct gdt_tss) * cpu_count);
+	return res;
+	
+}
+
 
 void change_rsp0(void *stack) {
 	uint64_t id = get_percpu()->id;
@@ -142,7 +156,7 @@ void add_tss_and_load(uint64_t cpu_id) {
 	cpu_id--;
 
 	gdt.bsp_tss[cpu_id] = generate_tss_entry(0x89, 0x0, (uint64_t)&bsp_tss[cpu_id], sizeof(struct gdt_tss) - 1);
-	bsp_tss[cpu_id].ist[0] = (uint64_t)(kernel_stack[cpu_id + 1] + sizeof(kernel_stack[0]));
+	bsp_tss[cpu_id].ist[0] = (uint64_t)(bsp_kernel_stacks + 0x1000 * (cpu_id + 1));
 
 	uint16_t idx = 0x38 + (cpu_id * 0x10);
 	__asm__ volatile(
@@ -161,7 +175,7 @@ int8_t gdt_init(void) {
 	gdt.kernel_data = generate_entry(0x93, 0xC);
 	/* TSS */
 	gdt.tss = generate_tss_entry(0x89, 0x0, (uint64_t)&tss, sizeof(tss) - 1);
-	tss.ist[0] = (uint64_t)(kernel_stack[0] + sizeof(kernel_stack[0]));
+	tss.ist[0] = (uint64_t)kernel_stack + sizeof(kernel_stack);
 	/* User Data Segment; Access: */
 	gdt.user_data = generate_entry(0xF3, 0xC);
 	/* User Code Segment */

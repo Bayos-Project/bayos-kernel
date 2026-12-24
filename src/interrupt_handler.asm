@@ -1,15 +1,13 @@
 extern schedule
 extern get_current_process
-extern timer_tick
+extern finish_switch
 
 extern syscall_handler
 extern keyboard_irq
-
 extern lapic_eoi
 
-extern process_list_lock
-
 global timer_int_handler
+
 timer_int_handler:
 	; store all registers on stack
 	push rax
@@ -28,10 +26,7 @@ timer_int_handler:
 	push r14
 	push r15
 
-	call lapic_eoi
-
-	; timer_tick is now independend so it need to be called
-	call timer_tick
+	mov rsi, 1
 	jmp __do_schedule
 
 global yield_int_handler
@@ -51,6 +46,8 @@ yield_int_handler:
 	push r13
 	push r14
 	push r15
+
+	mov rsi, 0
 	; we also don't need anything here, it will fall into __do_schedule
 
 ; we need this part for the timer_int_handler and for the yield with timer_tick
@@ -60,27 +57,11 @@ __do_schedule:
 	; move the stack pointer as first argument
 	mov rdi, rsp
 	call schedule
-	; returns a pointer to stack, store it
-	mov r15, rax
+	; restore the old stack
+	mov rsp, rax
 
-	call get_current_process
-	cmp rax, 0
-	je __cr3_equal
-	; returns a pointer to the current process
-	; first member is cr3 -> pointer points to process cr3
-	mov rdx, [rax]
-	mov rcx, cr3
-	cmp rdx, rcx
-	je __cr3_equal
+	call finish_switch
 
-	mov rcx, [rax]
-	mov cr3, rcx
-
-__cr3_equal:
-	; switch to the new stack
-	mov rsp, r15
-
-	; restore the registers
 	pop r15
 	pop r14
 	pop r13
@@ -97,8 +78,6 @@ __cr3_equal:
 	pop rbx
 	pop rax
 
-	; release the spinlock
-	mov dword [process_list_lock], 0
 	; return to the context we just selected
 	iretq
 
@@ -144,36 +123,57 @@ keyboard_int_handler:
 
 	iretq
 
+%define USER_SS 0x2b
+%define USER_CS 0x33
+
 global _syscall_handler
 _syscall_handler:
-	sti
+	mov [gs:24], rsp
+	mov rsp, [gs:32]
 
-	push rbp
-	push r15
-	push r14
-	push r13
-	push r12
+	push qword USER_SS
+	push qword [gs:24]
 	push r11
+	push qword USER_CS
 	push rcx
 
+	push rax
+	push rbx
+	push rcx
+	push rdx
+	push rbp
+	push rsi
+	push rdi
+	push r8
 	push r9
-	mov r9, r8
-	mov r8, r10
-	mov rcx, rdx
-	mov rdx, rsi
-	mov rsi, rdi
-	mov rdi, rax
+	push r10
+	push r11
+	push r12
+	push r13
+	push r14
+	push r15
 
+	mov rdi, rsp
+	sti
 	call syscall_handler
+	cli
+	mov [rsp + 14 * 8], rax
 
-	pop r9
-
-	pop rcx
-	pop r11
-	pop r12
-	pop r13
-	pop r14
 	pop r15
+	pop r14
+	pop r13
+	pop r12
+	pop r11
+	pop r10
+	pop r9
+	pop r8
+	pop rdi
+	pop rsi
 	pop rbp
+	pop rdx
+	pop rcx
+	pop rbx
+	pop rax
 
+	mov rsp, [rsp + 24]
 	o64 sysret

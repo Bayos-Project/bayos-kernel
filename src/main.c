@@ -156,119 +156,82 @@ void _start(void) {
 	// like framebuffer, frame_allocator and so on
 	// so printk(EARLY, ... also should not be used anymore
 	printk(QEMU_SERIAL | EARLY, "Starting scheduler\n");
-	// this line starts the scheduler
-	asm volatile("sti");
-
-	bring_up_cores(mp_request.response);
 
 	setup_enter_userspace_proc();
+	bring_up_cores(mp_request.response);
 
-	for (;;)
-		// since we have no use for our timeslice, just yield
-	{
-		yield();
-	}
-
-	hcf();
+	get_percpu()->current = NULL;
+	idle_loop();
 	__builtin_unreachable();
 }
 
 void setup_enter_userspace_proc(void) {
-	// first we need to create the process
-	process_t *proc = kmalloc(sizeof(process_t));
+	process_t *proc = kmalloc(sizeof(*proc));
 	if (!proc) {
 		printk(QEMU_SERIAL | FB, "[FAIL] Failed to allocate init process struct\n");
 		hcf();
 	}
+	memset(proc, 0, sizeof(*proc));
 
-	memset(proc, 0, sizeof(process_t));
-
-	// we need a cpu context to enter ring 3
-	cpu_status_t enter_ring_3_context = { 0 };
-
-	// fill the process struct
-	proc->status = READY;
-	// this should be one, since its the first pid we generate
 	proc->pid = get_unique_pid();
-	proc->kernel_stack = NULL;
+	proc->status = READY;
 	proc->mmap_next = USER_MMAP_BASE;
-	proc->anon_head = NULL;
-
-	/* initialize the file descriptors for stdin, stdout, stderr */
 	proc->fds[FD_STDIN] = &console_file;
 	proc->fds[FD_STDOUT] = &console_file;
 	proc->fds[FD_STDERR] = &console_file;
 
-	// find the elf file
-	uint8_t *init_elf;
-
-	int init_elf_size = initramfs_lookup("/usr/bin/init", &init_elf);
-	if (!init_elf) {
-		printk(QEMU_SERIAL | FB, "[FAIL] Initramfs does not contain init process\n");
-		hcf();
-	}
-
-	// the init process gets our current address space
-	// this also means it can never stop. otherwise we could not have an
-	// address space anymore
-	uint64_t cr3 = read_cr3();
-	proc->cr3 = cr3;
-
-	// before we add our process we need to set up the address space
-	// for the init process
-	cr3 &= VMM_ADDR_MASK_4K;
-
-	uint64_t elf_entry;
-	bitmap_allocator_t *ba = MUTEX_LOCK(g_ba);
-	elf_status_t e_st = elf_load(ba, cr3, init_elf, init_elf_size, &elf_entry);
-	MUTEX_UNLOCK(g_ba);
-
-	if (e_st != ELF_OK) {
-		printk(QEMU_SERIAL | FB, "[Fail] Could not load init process into memory\n");
-		hcf();
-	}
-
-	// configure the iret for userspace
-	enter_ring_3_context.iret.rip = elf_entry;
-	enter_ring_3_context.iret.cs = 0x33;
-	enter_ring_3_context.iret.flags = 0x202;
-	enter_ring_3_context.iret.rsp = USER_PROC_STACK_ADDRESS_UPPER_BOUND;
-	enter_ring_3_context.iret.ss = 0x2b;
-
-	// write it into the proc struct
-	proc->context = &enter_ring_3_context;
-
-	proc->kernel_stack = kmalloc(0x1000);
+	proc->kernel_stack = kmalloc(KERNEL_STACK_SIZE);
 	if (!proc->kernel_stack) {
 		printk(QEMU_SERIAL | FB, "[FAIL] Failed to alloc init process kernel stack\n");
 		hcf();
 	}
-
 	fpu_state_init(proc->fpu_state);
 
-	// first allocate the stack
-	ba = MUTEX_LOCK(g_ba);
-	vmm_status_t st = vmm_map_range(ba, cr3, USER_PROC_STACK_ADDRESS_LOWER_BOUND, 0, USER_PROC_STACK_SIZE, VMM_RW | VMM_XD | VMM_US);
-	MUTEX_UNLOCK(g_ba);
-	if (st != VMM_OK) {
-		printk(QEMU_SERIAL | FB, "[FAIL] Failed to map init process stack\n");
+	uint8_t *elf = NULL;
+	uint64_t elf_size = initramfs_lookup("/usr/bin/init", &elf);
+	if (!elf) {
+		printk(QEMU_SERIAL | FB, "[FAIL] Initramfs does not contain init process\n");
 		hcf();
 	}
 
-	// this is somehow needed for rtdl in mlibc
-	// i dont really know why though
+	// init takes over the current address space, so it must never free it
+	proc->cr3 = read_cr3();
+	uint64_t cr3 = proc->cr3 & VMM_ADDR_MASK_4K;
+
+	uint64_t entry;
+	bitmap_allocator_t *ba = MUTEX_LOCK(g_ba);
+	elf_status_t e_st = elf_load(ba, cr3, elf, elf_size, &entry);
+	MUTEX_UNLOCK(g_ba);
+	if (e_st != ELF_OK) {
+		printk(QEMU_SERIAL | FB, "[FAIL] Could not load init process into memory\n");
+		hcf();
+	}
+
 	ba = MUTEX_LOCK(g_ba);
-	st = vmm_map_range(ba, cr3, 0x1000, 0, 0x2000, VMM_RW | VMM_XD | VMM_US);
+	vmm_status_t st = vmm_map_range(ba, cr3, USER_PROC_STACK_ADDRESS_LOWER_BOUND, 0,
+	                                USER_PROC_STACK_SIZE, VMM_RW | VMM_XD | VMM_US);
+	if (st == VMM_OK)
+		st = vmm_map_range(ba, cr3, 0x1000, 0, 0x2000, VMM_RW | VMM_XD | VMM_US);
 	MUTEX_UNLOCK(g_ba);
 	if (st != VMM_OK) {
 		printk(QEMU_SERIAL | FB, "[FAIL] Failed to prepare init process\n");
 		hcf();
 	}
-	*(uint64_t *)0x2000 = 0x2000;
+	*(uint64_t *)0x2000 = 0x2000;   // for mlibc's rtld
+
+	// empty argc, argv, envp and auxv
+	memset((void *)USER_PROC_STACK_ADDRESS_LOWER_BOUND, 0, USER_PROC_STACK_SIZE);
+
+	uintptr_t top = ((uintptr_t)proc->kernel_stack + KERNEL_STACK_SIZE) & ~0xFULL;
+	proc->context = (cpu_status_t *)top - 1;
+	memset(proc->context, 0, sizeof(*proc->context));
+	proc->context->iret.rip = entry;
+	proc->context->iret.cs = 0x33;
+	proc->context->iret.flags = 0x202;
+	proc->context->iret.rsp = (USER_PROC_STACK_ADDRESS_UPPER_BOUND - 48) & ~0xFULL;
+	proc->context->iret.ss = 0x2b;
 
 	syscall_init();
-
 	insert_process(proc);
-	while(!__atomic_load_n(&proc->started, __ATOMIC_ACQUIRE))
-		yield();
 }
+

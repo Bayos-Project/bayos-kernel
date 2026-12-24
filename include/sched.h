@@ -65,13 +65,14 @@ typedef struct process_t {
 
 	char cmd[PROC_CMD_MAX];
 
-	int started;
+	volatile int on_cpu;
 
 	// user space exclusive members
 	uintptr_t mmap_next;
 	anon_block_t *anon_head;
 
 	// stack used for interrupt in ring3
+#define KERNEL_STACK_SIZE 0x4000
 	void *kernel_stack;
 
 	file_t *fds[MAX_FDS];
@@ -102,6 +103,8 @@ process_t *get_process_from_pid(int);
 int get_unique_pid(void);
 
 uint64_t get_ticks_ms(void);
+
+void idle_loop(void);
 
 #define USER_PROC_STACK_SIZE (0x200000)
 #define USER_PROC_STACK_ADDRESS_UPPER_BOUND (0x7fffffffe000)

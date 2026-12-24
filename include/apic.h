@@ -11,4 +11,6 @@ void lapic_timer_start(void);
 
 uint64_t num_of_cores(void);
 
+void all_cores_nmi(void);
+
 #endif // APIC_H

@@ -6,6 +6,7 @@
 #include <gdt.h>
 #include <spinlock.h>
 #include <smp.h>
+#include <apic.h>
 
 // globals
 // protected by spinlock
@@ -15,7 +16,7 @@ spinlock_t process_list_lock = SPINLOCK_INIT;
 // the init process
 // will always stay active to make sure the
 // process_list is never empty
-static process_t init_process;
+process_t init_process;
 
 extern void timer_int_handler;
 extern void yield_int_handler;
@@ -42,66 +43,102 @@ void sched_init(void) {
 
 	// so that our schedule function works, we need to create a initial process,
 	// (our) _start function
-	init_process.status = RUNNING;
+	init_process.status = BLOCKED;
 	init_process.pid = 0;
 	init_process.cr3 = read_cr3();
 	process_list = &init_process;
-	get_percpu()->current = &init_process;
-}
-
-//
-// this function will schedule a process
-// NOTE: this runs with interrupts disabled
-// this function should not modify the process list
-//
-cpu_status_t *schedule(cpu_status_t *context) {
-	// was the process already started once
-	if (get_percpu()->current && 
-		!get_percpu()->current->started)
-		get_percpu()->current->started = 1;
-
-	// TODO: make sure we have a ready process when waiting here
-	uint64_t flags;
-	spinlock_irqsave(&process_list_lock, flags);
-	process_t *old = get_percpu()->current;
-	if (old) {
-		old->context = context;
-		asm volatile("fxsave64 %0"  : "=m"(old->fpu_state) :: "memory");
-		if (old->status != DEAD && old->status != BLOCKED)
-			old->status = READY;
-	}
-
-	for (;;) {
-		process_t *prev = get_percpu()->current;
-		if (prev && prev->next != NULL)
-			get_percpu()->current = get_percpu()->current->next;
-		else
-			get_percpu()->current = process_list;
-
-		if (get_percpu()->current && 
-			(get_percpu()->current->status == DEAD || get_percpu()->current->status == BLOCKED)) {
-
-		} else {
-			get_percpu()->current->status = RUNNING;
-			break;
-		}
-	}
-
-	asm volatile("fxrstor64 %0" :: "m"(get_percpu()->current->fpu_state) : "memory");
-
-	if (get_percpu()->current->pid != 0)
-		change_rsp0(get_percpu()->current->kernel_stack + 0x1000);
-
-	return get_percpu()->current->context;
-	// spinlock is freed later, right before iretq
-	// this gives the current processor enough time
-	// return before annother bsp selects its old
-	// process
 }
 
 void timer_tick(void) {
-	if (get_percpu()->id == 0)
 		g_ticks++;
+}
+
+static process_t *pick_next(process_t *cur) {
+	process_t *start = (cur && cur->next) ? cur->next : process_list;
+	process_t *p = start;
+
+	while (p) {
+		if (!__atomic_load_n(&p->on_cpu, __ATOMIC_ACQUIRE) &&
+			__atomic_load_n(&p->status, __ATOMIC_ACQUIRE) == READY)
+			return p;
+
+		p = p->next ? p->next : process_list;
+		if (p == start)
+			break;
+	}
+	return NULL;
+}
+
+cpu_status_t *schedule(cpu_status_t *context, uint64_t b_timer) {
+	percpu_t *cpu = get_percpu();
+	process_t *orig = cpu->current;
+	process_t *next = NULL;
+
+	cpu->prev = NULL;
+	if (orig)
+		orig->context = context;
+	else 
+		cpu->idle = context;
+
+	if (b_timer) {
+		if (cpu->id == 0)
+			timer_tick();
+		lapic_eoi();
+	}
+
+	if (spinlock_trylock(&process_list_lock)) {
+		next = pick_next(orig);
+		if (next) {
+			next->on_cpu = 1;
+			next->status = RUNNING;
+		}
+		spinlock_release(&process_list_lock);
+	}
+
+	if (!next) {
+		if (!orig)
+			return context;
+
+		int s = __atomic_load_n(&orig->status, __ATOMIC_ACQUIRE);
+		if (s != BLOCKED && s != DEAD) {
+			orig->status = RUNNING;
+			return context;
+		}
+	}
+
+	cpu->prev = orig;
+	cpu->current = next;
+
+	if (orig)
+		asm volatile("fxsave64 %0" : "=m"(orig->fpu_state));
+
+	if (!next) {
+		write_cr3(init_process.cr3);
+		return cpu->idle;
+	}
+
+	asm volatile("fxrstor64 %0" : : "m"(next->fpu_state));
+	cpu->kstack_top = (uint64_t)next->kernel_stack + KERNEL_STACK_SIZE;
+	change_rsp0((void *)cpu->kstack_top);
+	write_cr3(next->cr3);
+	return next->context;
+}
+
+_Noreturn void idle_loop(void) {
+	for (;;)
+		asm volatile("sti; hlt");
+}
+
+void finish_switch(void) {
+	percpu_t *cpu = get_percpu();
+	process_t *prev = cpu->prev;
+	if (!prev)
+		return;
+
+	if (prev->status == RUNNING)
+		prev->status = READY;
+	__atomic_store_n(&prev->on_cpu, 0, __ATOMIC_RELEASE);
+	cpu->prev = NULL;
 }
 
 void yield(void) {
@@ -161,6 +198,10 @@ void remove_process_from_list(process_t *p) {
 		return;
 	}
 
+	while (p->on_cpu != 0) {
+		yield();
+	}
+
 	if (process_list == p) {
 		process_list = process_list->next;
 		p->next = nullptr;
@@ -171,7 +212,7 @@ void remove_process_from_list(process_t *p) {
 	process_t *current = process_list;
 
 	while (current->next != nullptr) {
-		if (current->next == p) {
+		if (current->next == p ) {
 			current->next = p->next;
 			p->next = nullptr;
 			spinlock_irqrestore(&process_list_lock, flags);

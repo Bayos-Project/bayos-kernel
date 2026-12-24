@@ -79,3 +79,9 @@ void lapic_eoi(void) {
 	lapic_write(LAPIC_EOI, 0);
 }
 
+// cause a nmi on all cores but the current one
+void all_cores_nmi(void) {
+	lapic_write(0x300, 0xc4400);
+	while (lapic_read(0x300) & (1u << 12))
+		asm volatile("pause");
+}

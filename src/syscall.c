@@ -88,8 +88,9 @@ static uint64_t write_syscall(uint64_t fd, const uint8_t *buf, size_t len, size_
 static uint64_t read_syscall(uint64_t fd, uint8_t *buf, size_t len, size_t *out);
 static uint64_t anon_allocate_syscall(size_t size, uint64_t *dk);
 static uint64_t anon_free_syscall(uint64_t ptr, uint64_t size);
-static uint64_t fork_syscall();
-static uint64_t execve_syscall(const char *path, char **argv, char **envp);
+static uint64_t fork_syscall(cpu_status_t *f);
+static uint64_t execve_syscall(cpu_status_t *f, const char *path,
+                               char **argv, char **envp);
 static uint64_t waitpid_syscall(int pid, int *status, int flags);
 static uint64_t exit_syscall(int status) __attribute__((__noreturn__));
 static uint64_t sys_listprog(const char *path, uint8_t *buf, uint64_t len, uint64_t *out);
@@ -105,7 +106,11 @@ static uint64_t seek_syscall(uint64_t fd, int64_t off, uint64_t whence, int64_t 
 static uint64_t close_syscall(uint64_t fd);
 static uint64_t get_ticks_sysclal(void);
 
-uint64_t syscall_handler(uint64_t index, uint64_t arg0, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
+uint64_t syscall_handler(cpu_status_t *f) {
+	uint64_t index = f->rax;
+	uint64_t arg0 = f->rdi, arg1 = f->rsi, arg2 = f->rdx;
+	uint64_t arg3 = f->r10, arg4 = f->r8;
+
 	switch (index) {
 	case 0:
 		return read_syscall(arg0, (uint8_t *)arg1, arg2, (uint64_t *)arg3);
@@ -119,9 +124,9 @@ uint64_t syscall_handler(uint64_t index, uint64_t arg0, uint64_t arg1, uint64_t 
 	case 4:
 		return anon_free_syscall(arg0, arg1);
 	case 5:
-		return fork_syscall();
+		return fork_syscall(f);
 	case 6:
-		return execve_syscall((const char *)arg0, (char **)arg1, (char **)arg2);
+		return execve_syscall(f, (const char *)arg0, (char **)arg1, (char **)arg2);
 	case 7:
 		return waitpid_syscall((int)arg0, (int *)arg1, (int)arg2);
 	case 8:
@@ -561,107 +566,62 @@ static uint64_t anon_free_syscall(uint64_t ptr, uint64_t size) {
 	return vmm_to_errno(st);
 }
 
-static uint64_t fork_syscall(void) {
+static uint64_t fork_syscall(cpu_status_t *parent_frame) {
 	process_t *proc = get_current_process();
-
-	// now we pretend an interrupt happened right here
-	uint64_t old_rsp, rip_tmp;
-	cpu_status_t context;
-
-	asm volatile(
-	    "leaq 1f(%%rip), %[rip]\n\t"
-	    "movq %%rsp, %[old]\n\t"
-	    "movq %[top], %%rsp\n\t"
-
-	    "pushq $0x10\n\t"
-	    "pushq %[old]\n\t"
-	    "pushfq\n\t"
-	    "pushq $0x8\n\t"
-	    "pushq %[rip]\n\t"
-
-	    "pushq %%rax\n\t"
-	    "pushq %%rbx\n\t"
-	    "pushq %%rcx\n\t"
-	    "pushq %%rdx\n\t"
-	    "pushq %%rbp\n\t"
-	    "pushq %%rsi\n\t"
-	    "pushq %%rdi\n\t"
-	    "pushq %%r8\n\t"
-	    "pushq %%r9\n\t"
-	    "pushq %%r10\n\t"
-	    "pushq %%r11\n\t"
-	    "pushq %%r12\n\t"
-	    "pushq %%r13\n\t"
-	    "pushq %%r14\n\t"
-	    "pushq %%r15\n\t"
-
-	    "movq %[old], %%rsp\n\t"
-	    "1:\n\t"
-	    : [old] "=&r"(old_rsp), [rip] "=&r"(rip_tmp)
-	    : [top] "r"((uint64_t)&context + sizeof(cpu_status_t))
-	    : "memory", "cc"
-	);
-
-	if (get_current_process() != proc) {
-		return 0;
-	}
-
-	// copy the address space
 	uint64_t new_cr3;
+
 	bitmap_allocator_t *ba = MUTEX_LOCK(g_ba);
 	vmm_status_t st = vmm_copy_page_table(ba, proc->cr3, &new_cr3);
 	MUTEX_UNLOCK(g_ba);
-
-	if (st != VMM_OK) {
+	if (st != VMM_OK)
 		return -ENOMEM;
-	}
 
-	process_t *new_proc = kmalloc(sizeof(process_t));
-	if (!new_proc) {
+	process_t *child = kmalloc(sizeof(*child));   // must be 16-byte aligned
+	if (!child)
 		goto fail_pt;
-	}
+	memcpy(child, proc, sizeof(*child));
 
-	memcpy(new_proc, proc, sizeof(process_t));
-	new_proc->cr3 = new_cr3;
-	new_proc->pid = get_unique_pid();
+	child->kernel_stack = kmalloc(KERNEL_STACK_SIZE);
+	if (!child->kernel_stack)
+		goto fail_child;
 
-	new_proc->kernel_stack = kmalloc(0x1000);
-	if (!new_proc->kernel_stack) {
-		kfree(new_proc);
-		goto fail_pt;
-	}
-
-	// copy the anon alloc linked list
-	anon_block_t *copy_head = NULL;
-	anon_block_t **tail = &copy_head;
-
+	anon_block_t **tail = &child->anon_head;
+	*tail = NULL;
 	for (anon_block_t *cur = proc->anon_head; cur; cur = cur->next) {
 		anon_block_t *node = kmalloc(sizeof(*node));
-		if (!node) {
-			anon_list_free(copy_head);
-			kfree(new_proc->kernel_stack);
-			kfree(new_proc);
-			goto fail_pt;
-		}
-		node->start = cur->start;
-		node->len = cur->len;
+		if (!node)
+			goto fail_list;
+		*node = *cur;
 		node->next = NULL;
-
 		*tail = node;
 		tail = &node->next;
 	}
-	new_proc->anon_head = copy_head;
 
-	new_proc->context = &context;
+	child->cr3 = new_cr3;
+	child->pid = get_unique_pid();
+	child->status = READY;
+	child->on_cpu = 0;
+	child->next = NULL;
+	child->wait_next = NULL;
 
-	fpu_state_init(new_proc->fpu_state);
-	
-	insert_process(new_proc);
-	while(!__atomic_load_n(&new_proc->started, __ATOMIC_ACQUIRE))
-		yield();
+	// initial frame on the child's own kernel stack
+	uintptr_t top = ((uintptr_t)child->kernel_stack + KERNEL_STACK_SIZE) & ~0xFULL;
+	child->context = (cpu_status_t *)top - 1;
+	*child->context = *parent_frame;
+	child->context->rax = 0;
 
-	return (uint64_t)new_proc->pid;
+	// the child inherits the current FPU registers
+	__asm__ volatile ("fxsave64 %0" : "=m"(child->fpu_state));
 
+	uint64_t pid = child->pid;    // read before the child can run and exit
+	insert_process(child);
+	return pid;
+
+fail_list:
+	anon_list_free(child->anon_head);
+	kfree(child->kernel_stack);
+fail_child:
+	kfree(child);
 fail_pt:
 	ba = MUTEX_LOCK(g_ba);
 	vmm_free_page_table(ba, new_cr3);
@@ -741,97 +701,78 @@ void get_program_name(const char path_buf[EXEC_PATH_MAX], char out[PROC_CMD_MAX]
 	out[i] = '\0';
 }
 
-// TODO: use spinlock for this
-static volatile uint32_t exec_busy = 0;
-static uint8_t exec_img[EXEC_MAX_TOTAL + 4096] __attribute__((aligned(16)));
-
-static uint64_t execve_syscall(const char *path, char **argv, char **envp) {
+static uint64_t execve_syscall(cpu_status_t *f, const char *path,
+                               char **argv, char **envp) {
 	process_t *proc = get_current_process();
-	if (proc == NULL) { return -EFAULT; }
+	if (!proc)
+		return -EFAULT;
 	uint64_t cr3 = proc->cr3 & VMM_ADDR_MASK_4K;
-
-	fpu_state_init(proc->fpu_state);
 
 	char path_buf[EXEC_PATH_MAX];
 	size_t path_len;
 	int r = copy_user_str(cr3, path, path_buf, sizeof path_buf, &path_len);
-	if (r) { return r; }
+	if (r)
+		return r;
 
 	uint8_t *elf = NULL;
 	uint64_t elf_size = initramfs_lookup(path_buf, &elf);
-	if (!elf) { return -ENOENT; }
-	if (!is_elf(elf)) {
+	if (!elf)
 		return -ENOENT;
-	}
+	if (!is_elf(elf))
+		return -ENOEXEC;
 
 	exec_args_t *a = kmalloc(sizeof *a);
-	if (!a) { return -ENOMEM; }
+	if (!a)
+		return -ENOMEM;
 	a->nstr = 0;
 	a->used = 0;
 
 	r = exec_collect(cr3, a, argv, EXEC_MAX_ARGS, &a->argc);
-	if (!r) { r = exec_collect(cr3, a, envp, EXEC_MAX_ENVS, &a->envc); }
-	if (r) { kfree(a); return r; }
+	if (!r)
+		r = exec_collect(cr3, a, envp, EXEC_MAX_ENVS, &a->envc);
+	if (r) {
+		kfree(a);
+		return r;
+	}
 
 	size_t argc = a->argc, envc = a->envc;
 	size_t words = 1 + argc + 1 + envc + 1 + 2;
 
 	uint64_t str_size = (a->used + 7) & ~7ULL;
 	uint64_t str_base = USER_PROC_STACK_ADDRESS_UPPER_BOUND - str_size;
-	uint64_t sp       = (str_base - words * 8) & ~0xFULL;
-	uint64_t img_size = USER_PROC_STACK_ADDRESS_UPPER_BOUND - sp;
+	uint64_t sp = (str_base - words * 8) & ~0xFULL;
 
-	if (img_size > sizeof exec_img || img_size > USER_PROC_STACK_SIZE / 2) {
+	if (USER_PROC_STACK_ADDRESS_UPPER_BOUND - sp > USER_PROC_STACK_SIZE / 2) {
 		kfree(a);
 		return -E2BIG;
 	}
 
-	while (__atomic_exchange_n(&exec_busy, 1, __ATOMIC_ACQUIRE) != 0) {
-		// wait till the other process finished
-		yield();
-	}
-
-	memset(exec_img, 0, img_size);
-	uint64_t *p = (uint64_t *)exec_img;
-	*p++ = argc;
-	for (size_t i = 0; i < argc; i++) { *p++ = str_base + a->off[i]; }
-	*p++ = 0;
-	for (size_t i = 0; i < envc; i++) { *p++ = str_base + a->off[argc + i]; }
-	*p++ = 0;
-	*p++ = 0;
-	*p++ = 0;
-	memcpy(exec_img + (str_base - sp), a->data, a->used);
-
-	kfree(a);
-
-	uint64_t *pml4 = phys_to_virt(cr3 & VMM_ADDR_MASK_4K);
-
+	// point of no return: tear down the old image
+	uint64_t *pml4 = phys_to_virt(cr3);
 	bitmap_allocator_t *ba = MUTEX_LOCK(g_ba);
 	for (unsigned i = 0; i < 250; i++) {
-		uint64_t e = pml4[i];
-		if (!(e & VMM_PRESENT)) {
+		if (!(pml4[i] & VMM_PRESENT))
 			continue;
-		}
-		vmm_free_level(ba, e & VMM_ADDR_MASK_4K, 3);
+		vmm_free_level(ba, pml4[i] & VMM_ADDR_MASK_4K, 3);
 		pml4[i] = 0;
 	}
 	MUTEX_UNLOCK(g_ba);
-
-	__asm__ volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
+	__asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
 
 	anon_list_free(proc->anon_head);
-	proc->mmap_next = USER_MMAP_BASE;
 	proc->anon_head = NULL;
+	proc->mmap_next = USER_MMAP_BASE;
 	get_program_name(path_buf, proc->cmd);
 
-	// this is somehow needed for rtdl in mlibc
+	// needed for mlibc's rtld
 	ba = MUTEX_LOCK(g_ba);
-	vmm_status_t st = vmm_map_range(ba, cr3, 0x1000, 0, 0x2000, VMM_RW | VMM_XD | VMM_US);
+	vmm_status_t st = vmm_map_range(ba, cr3, 0x1000, 0, 0x2000,
+	                                VMM_RW | VMM_XD | VMM_US);
 	MUTEX_UNLOCK(g_ba);
 	if (st != VMM_OK) {
-		// TODO: handle this properly
-		printk(QEMU_SERIAL, "[FAIL] Cant return from execve syscall\n");
-		asm volatile("cli; hlt");
+		kfree(a);
+		exit_syscall(-1);
+		__builtin_unreachable();
 	}
 	*(uint64_t *)0x2000 = 0x2000;
 
@@ -840,35 +781,35 @@ static uint64_t execve_syscall(const char *path, char **argv, char **envp) {
 	elf_status_t e_st = elf_load(ba, cr3, elf, elf_size, &entry);
 	MUTEX_UNLOCK(g_ba);
 	if (e_st != ELF_OK) {
-		// TODO: handle this properly
-		printk(QEMU_SERIAL, "[FAIL] Cant return from execve syscall\n");
-		asm volatile("cli; hlt");
+		kfree(a);
+		exit_syscall(-1);
+		__builtin_unreachable();
 	}
 
-	register uint64_t r_sp    asm("r8") = sp;
-	register uint64_t r_words asm("r9") = img_size / 8;
+	// build the new user stack
+	memset((void *)USER_PROC_STACK_ADDRESS_LOWER_BOUND, 0, USER_PROC_STACK_SIZE);
+	uint64_t *p = (uint64_t *)sp;
+	*p++ = argc;
+	for (size_t i = 0; i < argc; i++)
+		*p++ = str_base + a->off[i];
+	*p++ = 0;
+	for (size_t i = 0; i < envc; i++)
+		*p++ = str_base + a->off[argc + i];
+	// env terminator and auxv are already zero
+	memcpy((void *)str_base, a->data, a->used);
+	kfree(a);
 
-	uint64_t d_lo  = USER_PROC_STACK_ADDRESS_LOWER_BOUND;
-	uint64_t d_cnt = USER_PROC_STACK_SIZE / 8;
-	uint64_t d_src = (uint64_t)exec_img;
+	fpu_state_init(proc->fpu_state);
+	__asm__ volatile ("fxrstor64 %0" : : "m"(proc->fpu_state));
 
-	asm volatile(
-	    "cli; cld\n\t"
-	    "xorl %%eax, %%eax\n\t"
-	    "rep stosq\n\t"
-	    "movq %%r8, %%rdi\n\t"
-	    "movq %%r9, %%rcx\n\t"
-	    "rep movsq\n\t"
-	    "movl $0, %[busy]\n\t"
-	    "movq %%rdx, %%rcx\n\t"
-	    "movq %%r8, %%rsp\n\t"
-	    "movl $0x202, %%r11d\n\t"
-	    "sysretq\n\t"
-	    : "+D"(d_lo), "+c"(d_cnt), "+S"(d_src), [busy] "=m"(exec_busy)
-	    : "d"(entry), "r"(r_sp), "r"(r_words)
-	    : "rax", "r11", "memory"
-	);
-	__builtin_unreachable();
+	// make the syscall return into the new program
+	memset(f, 0, offsetof(cpu_status_t, iret));
+	f->rcx = entry;         // sysret takes rip from rcx
+	f->r11 = 0x202;         // and rflags from r11
+	f->iret.rip = entry;
+	f->iret.flags = 0x202;
+	f->iret.rsp = sp;
+	return 0;
 }
 
 static uint64_t waitpid_syscall(int pid, int *status, int flags) {

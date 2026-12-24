@@ -4,13 +4,16 @@
 #include <sched.h>
 #include <limine.h>
 
-#define MAX_CPUS 256
-
 typedef struct percpu {
 	struct percpu *self;
 	process_t *current;
 	uint64_t id;
-	
+
+	uint64_t user_rsp;
+	uint64_t kstack_top;
+
+	process_t *prev;
+	cpu_status_t *idle;
 } percpu_t;
 
 // initialize the percpu struct on the current cpu
