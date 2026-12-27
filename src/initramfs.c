@@ -1,5 +1,4 @@
 #include <initramfs.h>
-#include <limine.h>
 #include <stdint.h>
 #include <memory.h>
 #include <string.h>
@@ -7,6 +6,8 @@
 #include <errno.h>
 #include <kheap.h>
 #include <printk.h>
+#include <bootl.h>
+#include <limine.h>
 
 // NOTE: this assumes the module loaded by limine
 // is a tar archive and there is only one archive loaded
@@ -15,12 +16,6 @@
 
 // also only read from the files and never write to them
 // this way we dont need to worry about concurrent access and can do all this without a lock
-
-__attribute__((used, section(".limine_requests")))
-volatile struct limine_module_request module_request = {
-	.id = LIMINE_MODULE_REQUEST_ID,
-	.revision = 0,
-};
 
 file_t *alloc_file(file_ops_t *ops, void *priv) {
 	file_t *f = kmalloc(sizeof(*f));
@@ -66,11 +61,13 @@ int initramfs_lookup(char *filename, uint8_t **out) {
 		return -1;
 	}
 
-	if (!module_request.response || module_request.response->module_count != 1) {
+	struct limine_module_response *mod_info = get_boot_data(BOOT_MODULE);
+
+	if (!mod_info || mod_info->module_count != 1) {
 		return 0;
 	}
 
-	uint8_t *ptr = module_request.response->modules[0]->address;
+	uint8_t *ptr = mod_info->modules[0]->address;
 
 	while (!memcmp(ptr + 257, "ustar", 5)) {
 		int filesize = oct2bin(ptr + 0x7c, 11);
@@ -85,11 +82,12 @@ int initramfs_lookup(char *filename, uint8_t **out) {
 
 int initramfs_list_dir(const char *dir, char *buf, size_t buflen) {
 	if (!dir) { return -1; }
-	if (!module_request.response || module_request.response->module_count != 1) { return 0; }
+	struct limine_module_response *mod_info = get_boot_data(BOOT_MODULE);
+	if (!mod_info || mod_info->module_count != 1) { return 0; }
 
 	uint64_t dirlen = strlen(dir);
 	uint64_t needed = 0;
-	uint8_t *ptr = module_request.response->modules[0]->address;
+	uint8_t *ptr = mod_info->modules[0]->address;
 
 	/* we don't care about ustar header */
 	while (!memcmp(ptr + 257, "ustar", 5)) {

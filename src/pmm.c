@@ -2,6 +2,8 @@
 #include <stddef.h>
 #include <memory.h>
 #include <stdint.h>
+#include <bootl.h>
+#include <vmm.h>
 
 Mutex(bitmap_allocator_t) g_ba;
 
@@ -45,6 +47,37 @@ void bitmap_allocator_init(struct limine_memmap_response *memmap, uint64_t offse
 		}
 	}
 	ba->areas_count = entry_count;
+}
+
+void bitmap_allocator_reclaim(void) {
+	struct limine_memmap_response *memmap = get_boot_data(BOOT_MEMORY_MAP);
+	struct limine_hhdm_response *hhdm_info = get_boot_data(BOOT_HHDM);
+	uint64_t offset = hhdm_info->offset;
+	bitmap_allocator_t *ba = MUTEX_LOCK(g_ba);
+
+	uint64_t entry_count = ba->areas_count;
+
+	for (int i = 0; i < (int)memmap->entry_count; i++) {
+		struct limine_memmap_entry *entry = memmap->entries[i];
+		if (entry->type == LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE && entry->length >= 0x2000) {
+			uint64_t total_pages = entry->length / 0x1000;
+			uint64_t header_pages = calc_header_pages(total_pages);
+			uint64_t usable_pages = total_pages - header_pages;
+
+			ba->areas[entry_count] = (void *)(entry->base + offset);
+
+			memset(ba->areas[entry_count], 0, header_pages * 0x1000);
+
+			ba->areas[entry_count]->first_frame = (void *)(entry->base + header_pages * 0x1000);
+			ba->areas[entry_count]->pages_count = usable_pages;
+			ba->areas[entry_count]->used = 0;
+
+			entry_count++;
+		}
+	}
+	ba->areas_count = entry_count;
+
+	MUTEX_UNLOCK(g_ba);
 }
 
 static inline int64_t find_unused_frame(uint8_t *bitmap, uint64_t page_count) {

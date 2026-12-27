@@ -1,7 +1,6 @@
 #include <sched.h>
 #include <stddef.h>
 #include <io.h>
-#include <limine.h>
 #include <printk.h>
 #include <gdt.h>
 #include <spinlock.h>
@@ -124,7 +123,8 @@ cpu_status_t *schedule(cpu_status_t *context, uint64_t b_timer) {
 	return next->context;
 }
 
-_Noreturn void idle_loop(void) {
+__attribute__((noreturn, naked))
+void idle_loop(void) {
 	for (;;)
 		asm volatile("sti; hlt");
 }

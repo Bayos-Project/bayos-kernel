@@ -1,8 +1,8 @@
 #ifndef SMP_H
 #define SMP_H
 
-#include <sched.h>
 #include <limine.h>
+#include <sched.h>
 
 typedef struct percpu {
 	struct percpu *self;

@@ -89,6 +89,7 @@ c_srcs = files(
   'src/console.c',
   'src/smp.c',
   'src/apic.c',
+  'src/bootl.c',
 )
 
 nasm_gen = generator(nasm,

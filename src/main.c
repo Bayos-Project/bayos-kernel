@@ -2,8 +2,8 @@
 #include <stddef.h>
 #include <fpu.h>
 #include <stdbool.h>
-#include <limine.h>
 #include <framebuffer.h>
+#include <bootl.h>
 #include <printk.h>
 #include <interrupts.h>
 #include <gdt.h>
@@ -21,40 +21,7 @@
 #include <console.h>
 #include <smp.h>
 #include <apic.h>
-
-__attribute__((used, section(".limine_requests")))
-static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(6);
-
-__attribute__((used, section(".limine_requests")))
-static volatile struct limine_framebuffer_request framebuffer_request = {
-	.id = LIMINE_FRAMEBUFFER_REQUEST_ID,
-	.revision = 0
-};
-
-__attribute__((used, section(".limine_requests")))
-static volatile struct limine_memmap_request memory_map_request = {
-	.id = LIMINE_MEMMAP_REQUEST_ID,
-	.revision = 0,
-};
-
-__attribute__((used, section(".limine_requests")))
-volatile struct limine_hhdm_request hhdm_request = {
-	.id = LIMINE_HHDM_REQUEST_ID,
-	.revision = 0,
-};
-
-__attribute__((used, section(".limine_requests")))
-volatile struct limine_mp_request mp_request = {
-	.id = LIMINE_MP_REQUEST_ID,
-	.revision = 0,
-	.flags = LIMINE_MP_REQUEST_X86_64_X2APIC,
-};
-
-__attribute__((used, section(".limine_requests_start")))
-static volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
-
-__attribute__((used, section(".limine_requests_end")))
-static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
+#include <limine.h>
 
 #define hcf() asm volatile("cli; hlt");
 
@@ -64,19 +31,30 @@ static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARK
 // and jumps to the entry (the process becomes the init process)
 void setup_enter_userspace_proc(void);
 
+__attribute__((noreturn))
+void reclaim_limine_memory(uint8_t *stack);
+
 extern process_t init_process;
 
+// global variables
+static framebuffer_t fb;
+static bitmap_allocator_t frame_allocator;
+static heap_t kheap;
+static mutex_t mutex_list[3] = {0};
+static percpu_t pc;
+
+
 void _start(void) {
-	if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
+	if (!get_boot_data(BOOT_BASE_REVISION)) {
 		hcf();
 	}
 
-	if (framebuffer_request.response == NULL || framebuffer_request.response->framebuffer_count < 1) {
+	struct limine_framebuffer_response *fb_info = get_boot_data(BOOT_FRAMEBUFFER);
+	if (!fb_info || fb_info->framebuffer_count < 1) {
 		hcf();
 	}
 
-	framebuffer_t fb;
-	framebuffer_init(framebuffer_request.response->framebuffers[0], &fb);
+	framebuffer_init(fb_info->framebuffers[0], &fb);
 
 	early_printk_init(&fb);
 
@@ -89,18 +67,19 @@ void _start(void) {
 	exceptions_init();
 	printk(QEMU_SERIAL | EARLY, "[OK] Exceptions\n");
 
-	if (memory_map_request.response == NULL) {
+	struct limine_memmap_response *mm_info = get_boot_data(BOOT_MEMORY_MAP);
+	if (!mm_info) {
 		printk(QEMU_SERIAL | EARLY, "[FAIL] no memory map provided by limine\n");
 		hcf();
 	}
 
-	if (hhdm_request.response == NULL) {
+	struct limine_hhdm_response *hhdm_info = get_boot_data(BOOT_HHDM);
+	if (!hhdm_info) {
 		printk(QEMU_SERIAL | EARLY, "[FAIL] no hhdm mapping provided by limine\n");
 		hcf();
 	}
 
-	bitmap_allocator_t frame_allocator;
-	bitmap_allocator_init(memory_map_request.response, hhdm_request.response->offset, &frame_allocator);
+	bitmap_allocator_init(mm_info, hhdm_info->offset, &frame_allocator);
 	printk(QEMU_SERIAL | EARLY, "[OK] Bitmap Allocator\n");
 
 	if (vmm_init(&frame_allocator) != VMM_OK) {
@@ -110,22 +89,15 @@ void _start(void) {
 
 	printk(QEMU_SERIAL | EARLY, "[OK] VMM\n");
 
-	// TODO: build our own page table
-	// so we can reclaim the limine memory
 	uint64_t pml4;
 	__asm__ volatile("mov %%cr3, %0" : "=r"(pml4) : : "memory");
-	heap_t kheap;
 	if (kheap_init(&frame_allocator, pml4, &kheap) != KHEAP_OK) {
 		printk(QEMU_SERIAL | EARLY, "[FAIL] initialize kheap failed\n");
 		hcf();
 	}
 	printk(QEMU_SERIAL | EARLY, "[OK] HEAP\n");
 
-	percpu_t pc;
 	init_percpu_here(&pc);
-
-	sched_init();
-	printk(QEMU_SERIAL | EARLY, "[OK] Scheduler\n");
 
 	keyboard_init();
 	printk(QEMU_SERIAL | EARLY, "[OK] Keyboard\n");
@@ -136,7 +108,7 @@ void _start(void) {
 	// 	... use the frame allocator
 	// 	... NEVER take more than one mutex at once
 	// 	MUTEX_UNLOCK(g_ba);
-	mutex_t mutex_list[3] = {0};
+
 	g_ba.data = &frame_allocator;
 	g_ba.lock = mutex_create(&mutex_list[0]);
 	g_fb.data = &fb;
@@ -151,18 +123,65 @@ void _start(void) {
 	apic_init();
 	printk(QEMU_SERIAL | EARLY, "[OK] APIC\n");
 
+	// save this for mp startup
+	// it will not work with copied values
+	struct limine_mp_response *mp_info = get_boot_data(BOOT_MP);
+
+	// reclaim the bootloader reclaimable memory
+	copy_boot_data();
+	printk(QEMU_SERIAL | EARLY, "[OK] Boot data copied\n");
+	// copy the limine page table
+	pml4 = vmm_clone_table(&frame_allocator, pml4 & VMM_ADDR_MASK_4K, 4);
+	asm volatile("mov %0, %%cr3" :: "r"(pml4) : "memory");
+
+	sched_init();
+	printk(QEMU_SERIAL | EARLY, "[OK] Scheduler\n");
 	// as soon as the scheduler is started
 	// we should only use the global version of things
 	// like framebuffer, frame_allocator and so on
 	// so printk(EARLY, ... also should not be used anymore
 	printk(QEMU_SERIAL | EARLY, "Starting scheduler\n");
+	asm volatile("sti");
 
 	setup_enter_userspace_proc();
-	bring_up_cores(mp_request.response);
 
-	get_percpu()->current = NULL;
-	idle_loop();
+	bring_up_cores(mp_info);
+
+	// switch our stack
+#define STACK_SIZE 0x2000
+	heap_t *al = NULL;
+	while (!al) {
+		al = MUTEX_TRY_LOCK(g_kheap);
+		asm volatile("pause");
+	}
+	uint8_t *stack = heap_alloc(al, STACK_SIZE);
+	MUTEX_UNLOCK(g_kheap);
+	stack += STACK_SIZE;
+	asm volatile(
+		"mov %0, %%rsp;"
+		"xor %%ebp, %%ebp;"
+		"mov %0, %%rdi;"
+		"call *%1;"
+		"ud2"
+		:: "r"(stack), "r"(reclaim_limine_memory) : "memory");
 	__builtin_unreachable();
+}
+
+__attribute__((noreturn))
+void reclaim_limine_memory(uint8_t *stack) {
+	// here we have our new stack
+	// we can reclaim all limine memory
+	
+	bitmap_allocator_reclaim();
+
+	asm volatile(
+		"mov %0, %%rsp;"
+		"xor %%ebp, %%ebp;"
+		"call *%1;"
+		"ud2"
+		:: "r"(stack), "r"(idle_loop) : "memory");
+	__builtin_unreachable();
+
 }
 
 void setup_enter_userspace_proc(void) {

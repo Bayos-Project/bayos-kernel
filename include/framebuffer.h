@@ -2,8 +2,8 @@
 #define FRAMEBUFFER_H
 
 #include <stdint.h>
-#include <limine.h>
 #include <sem.h>
+#include <limine.h>
 
 typedef struct {
 	uint64_t width;

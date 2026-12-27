@@ -28,7 +28,6 @@
 
 #include <stdint.h>
 #include <pmm.h>
-#include <limine.h>
 
 struct virt_addr_t {
 	uint64_t offset;
@@ -58,9 +57,6 @@ typedef enum {
 	VMM_ERR_OVERLAP = 16,
 } vmm_status_t;
 
-
-extern volatile struct limine_hhdm_request hhdm_request;
-
 vmm_status_t vmm_init(bitmap_allocator_t *ba);
 struct virt_addr_t separate_addr(uint64_t addr);
 vmm_status_t vmm_translate(uint64_t phys_pml4, uint64_t virt, uint64_t *phys_ret);
@@ -80,5 +76,7 @@ vmm_status_t vmm_copy_level(bitmap_allocator_t *ba, uint64_t src_phys, int level
 vmm_status_t vmm_free_level(bitmap_allocator_t *ba, uint64_t table_phys, int level);
 
 void *phys_to_virt(uint64_t phys);
+
+uint64_t vmm_clone_table(bitmap_allocator_t *ba, uint64_t src_phys, int level);
 
 #endif // !_VMM_H

@@ -3,6 +3,7 @@
 #include <memory.h>
 #include <printk.h>
 #include <stdbool.h>
+#include <bootl.h>
 
 // TODO: we need to somehow make sure
 // not more than one processor
@@ -10,9 +11,6 @@
 // when we implement this we also need to
 // make sure the pages are invalidated on other
 // cores using the same page table
-
-struct limine_hhdm_response *hhdm_response = NULL;
-static uint64_t hhdm_offset = 0;
 
 /* takes a virtual addr and returns seperate entries to access individual tables */
 struct virt_addr_t separate_addr(uint64_t addr) {
@@ -38,7 +36,7 @@ struct virt_addr_t separate_addr(uint64_t addr) {
 
 uint64_t *get_table(uint64_t addr) {
 	addr &= VMM_ADDR_MASK_4K;
-	return (uint64_t *)(addr + hhdm_offset);
+	return phys_to_virt(addr);
 }
 
 /* takes a new frame with allocate_frame, initialize it with zero to prevent
@@ -281,7 +279,7 @@ vmm_status_t vmm_map_range(bitmap_allocator_t *ba, uint64_t phys_pml4, uint64_t 
 			if (frame == 0) {
 				st = VMM_ERR_OUT_OF_MEM;
 			} else {
-				memset((void *)(frame + hhdm_offset), 0, VMM_PAGE_SIZE_4K);
+				memset(phys_to_virt(frame), 0, VMM_PAGE_SIZE_4K);
 				st = VMM_OK;
 			}
 		}
@@ -384,7 +382,7 @@ vmm_status_t vmm_copy_range(bitmap_allocator_t *ba, uint64_t src_pml4, uint64_t 
 			return (rb != VMM_OK) ? rb : VMM_ERR_OUT_OF_MEM;
 		}
 
-		memcpy((void *)(dst_phys + hhdm_offset), (const void *)(src_phys + hhdm_offset), VMM_PAGE_SIZE_4K);
+		memcpy(phys_to_virt(dst_phys), phys_to_virt(src_phys), VMM_PAGE_SIZE_4K);
 
 		/* map dst */
 		st = vmm_map(ba, dst_pml4, dst, dst_phys, flags);
@@ -408,7 +406,7 @@ static vmm_status_t vmm_free_frame(bitmap_allocator_t *ba, uint64_t phys) {
 }
 
 vmm_status_t vmm_free_level(bitmap_allocator_t *ba, uint64_t table_phys, int level) {
-	uint64_t *table = (void *)(hhdm_offset + table_phys);
+	uint64_t *table = phys_to_virt(table_phys);
 
 	unsigned limit = (level == 4) ? (VMM_ENTRIES / 2) : VMM_ENTRIES;
 	vmm_status_t st;
@@ -471,7 +469,10 @@ vmm_status_t vmm_free_page_table(bitmap_allocator_t *ba, uint64_t cr3) {
 }
 
 void *phys_to_virt(uint64_t phys) {
-	return (void *)(hhdm_offset + phys);
+	struct limine_hhdm_response *hhdm_info = get_boot_data(BOOT_HHDM);
+	if (!hhdm_info)
+		return NULL;
+	return (void*)(hhdm_info->offset + phys);
 }
 
 static uint64_t alloc_zeroed_frame(bitmap_allocator_t *ba) {
@@ -572,16 +573,46 @@ vmm_status_t vmm_copy_page_table(bitmap_allocator_t *ba, uint64_t cr3_in, uint64
 	return VMM_OK;
 }
 
+// only called once at boot
+// before starting scheduler
+// we can use printk early
+uint64_t vmm_clone_table(bitmap_allocator_t *ba, uint64_t src_phys, int level) {
+	uint64_t new_phys = alloc_zeroed_frame(ba);
+	if (!new_phys) {
+		printk(QEMU_SERIAL, "[FAIL] vmm_clone_table: out of memory\n");
+		asm volatile("cli; hlt");
+	}
+
+	uint64_t *src = phys_to_virt(src_phys);
+	uint64_t *dst = phys_to_virt(new_phys);
+
+	unsigned start = (level == 4) ? VMM_ENTRIES / 2 : 0;
+
+	for (unsigned i = start; i < VMM_ENTRIES; i++) {
+		uint64_t e = src[i];
+		if (!(e & VMM_PRESENT))
+			continue;
+
+		if (level == 1 || (level < 4 && (e & VMM_PS))) {
+			dst[i] = e;
+			continue;
+		}
+
+		uint64_t child = vmm_clone_table(ba, e & VMM_ADDR_MASK_4K, level - 1);
+		dst[i] = child | (e & ~VMM_ADDR_MASK_4K);
+	}
+
+	return new_phys;
+}
+
 vmm_status_t vmm_init(bitmap_allocator_t *bitmap_a) {
-	if (hhdm_request.response == NULL) {
+	struct limine_hhdm_response *hhdm_info = get_boot_data(BOOT_HHDM);
+	if (!hhdm_info) {
 		return VMM_ERR_NULL_HHDM;
 	}
 	if (bitmap_a == NULL) {
 		return VMM_ERR_NULL_BA;
 	}
-
-	hhdm_response = hhdm_request.response;
-	hhdm_offset = hhdm_response->offset;
 
 	return VMM_OK;
 }

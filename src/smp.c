@@ -8,6 +8,9 @@
 #include <syscall.h>
 #include <fpu.h>
 #include <apic.h>
+#include <bootl.h>
+#include <memory.h>
+#include <spinlock.h>
 
 #define GS_BASE 0xC0000101
 
@@ -21,6 +24,8 @@ percpu_t *get_percpu(void) {
 	asm volatile("movq %%gs:0, %0" : "=r"(pc));
 	return pc;
 }
+
+extern process_t init_process;
 
 static void run_on_all_bsp(struct limine_mp_info *cpu) {
 	// first reload the gdt
@@ -37,18 +42,41 @@ static void run_on_all_bsp(struct limine_mp_info *cpu) {
 	// every core gets the same idt for now
 	load_idtr();
 
+	// reload the pml4
+	uint64_t cr3 = init_process.cr3;
+	asm volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
+
 	// some things for userspace
 	fpu_init();
 	syscall_init();
 
 	// init the lapic timer
 	lapic_timer_start();
-
 	get_percpu()->current = NULL;
-	idle_loop();
+
+	// switch the stack
+	asm volatile("sti");
+#define STACK_SIZE 0x2000
+	heap_t *al = NULL;
+	while (!al) {
+		al = MUTEX_TRY_LOCK(g_kheap);
+		asm volatile("pause");
+	}
+	uint8_t *stack = heap_alloc(al, STACK_SIZE);
+	MUTEX_UNLOCK(g_kheap);
+	stack += STACK_SIZE;
+	asm volatile(
+		"mov %0, %%rsp;"
+		"xor %%ebp, %%ebp;"
+		"mov %0, %%rdi;"
+		"call *%1;"
+		"ud2"
+		:: "r"(stack), "r"(idle_loop) : "memory");
+	__builtin_unreachable();
 }
 
 static void run_on_main_cpu(struct limine_mp_info *cpu) {
+	get_percpu()->id = 0;
 }
 
 static volatile uint64_t num_of_cores_v;
@@ -78,11 +106,6 @@ void bring_up_cores(struct limine_mp_response *lmp) {
 		struct limine_mp_info *cpu = lmp->cpus[i];
 
 		if (cpu->lapic_id == lmp->bsp_lapic_id) {
-			// this has to have an id smaller
-			// than 256
-			// otherwise it does not get initialized
-			// but still used
-			get_percpu()->id = 0;
 			run_on_main_cpu(cpu);
 			continue;
 		}

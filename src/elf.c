@@ -86,7 +86,7 @@ static elf_status_t elf_map_seg(bitmap_allocator_t *ba, uint64_t pml4, uint64_t 
 
 		/* should be initialized with zero so no memory contains data from other
 		 * stuff */
-		memset((void *)(hhdm_request.response->offset + phys), 0, VMM_PAGE_SIZE_4K);
+		memset(phys_to_virt(phys), 0, VMM_PAGE_SIZE_4K);
 
 		st = vmm_map(ba, pml4, vaddr, phys, flags);
 		if (st != VMM_OK) {
@@ -110,7 +110,7 @@ static elf_status_t elf_copy_seg(uint64_t pml4, uint8_t *elf, elf64_phdr_entry *
 		vmm_status_t st = vmm_translate(pml4, vaddr & ~(VMM_PAGE_SIZE_4K - 1), &phys);
 		if (st != VMM_OK) { return ELF_ERR_VMM; }
 
-		memcpy((void *)(hhdm_request.response->offset + phys + offset),
+		memcpy(phys_to_virt(phys + offset),
 		       (void *)(elf + ph->p_offset + done), chunk);
 
 		done += chunk;
