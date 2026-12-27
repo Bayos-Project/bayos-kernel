@@ -13,4 +13,6 @@ uint64_t num_of_cores(void);
 
 void all_cores_nmi(void);
 
+void all_cores_ipi(uint8_t vector);
+
 #endif // APIC_H

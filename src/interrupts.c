@@ -3,8 +3,10 @@
 #include <io.h>
 #include <apic.h>
 #include <smp.h>
+#include <vmm.h>
+#include <apic.h>
 
-static int panic_flag;
+static int panic_flag = 0;
 
 __attribute__((interrupt))
 void nmi_handler(iret_frame_t *frame) {
@@ -17,6 +19,17 @@ void nmi_handler(iret_frame_t *frame) {
 		asm volatile("cli; hlt");
 
 	// ignore other nmis
+}
+
+__attribute__((interrupt))
+void tlb_shootdown_handler(iret_frame_t *frame) {
+	(void)frame;
+
+	// call the function that handles the shootdown
+	handle_tlb_shootdown();
+
+	// ack the interrupt
+	lapic_eoi();
 }
 
 // this function assumes
@@ -32,6 +45,8 @@ void exception_handler(uint64_t num, uint64_t err, iret_frame_t *frame) {
 	// if it is already set, we halt
 	if (__atomic_exchange_n(&panic_flag, 1, __ATOMIC_SEQ_CST))
 		asm volatile("cli; hlt");
+
+	// if an exception happens below here all cores just halt
 
 	// halt all other cores
 	all_cores_nmi();
@@ -113,6 +128,7 @@ void exceptions_init(void) {
 	}
 
 	idt_set_descriptor(0xff, (uintptr_t)&spurious_handler, 0x8e, 0);
+	idt_set_descriptor(0xa0, (uintptr_t)&tlb_shootdown_handler, 0x8e, 0);
 
 	load_idtr();
 }

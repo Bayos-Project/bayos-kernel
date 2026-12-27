@@ -393,7 +393,9 @@ static uint64_t exit_syscall(int status) {
 
 	anon_list_free(proc->anon_head);
 
+
 	bitmap_allocator_t *ba = MUTEX_LOCK(g_ba);
+	// vmm_unmap_range(ba, proc->cr3, USER_PROC_STACK_ADDRESS_LOWER_BOUND, USER_PROC_STACK_SIZE, 1);
 	vmm_free_page_table(ba, proc->cr3);
 	MUTEX_UNLOCK(g_ba);
 

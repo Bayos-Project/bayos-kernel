@@ -112,13 +112,19 @@ cpu_status_t *schedule(cpu_status_t *context, uint64_t b_timer) {
 		asm volatile("fxsave64 %0" : "=m"(orig->fpu_state));
 
 	if (!next) {
+		write_cr3(init_process.cr3);
 		return cpu->idle;
 	}
 
 	asm volatile("fxrstor64 %0" : : "m"(next->fpu_state));
 	cpu->kstack_top = (uint64_t)next->kernel_stack + KERNEL_STACK_SIZE;
 	change_rsp0((void *)cpu->kstack_top);
-	write_cr3(next->cr3);
+	if (orig && orig->cr3 == next->cr3) {
+		// we dont need to reload the cr3,
+		// since its the same anyway
+	} else {
+		write_cr3(next->cr3);
+	}
 	return next->context;
 }
 

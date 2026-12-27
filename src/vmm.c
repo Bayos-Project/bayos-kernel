@@ -4,6 +4,8 @@
 #include <printk.h>
 #include <stdbool.h>
 #include <bootl.h>
+#include <apic.h>
+#include <spinlock.h>
 
 // TODO: we need to somehow make sure
 // not more than one processor
@@ -133,6 +135,23 @@ vmm_status_t vmm_map(bitmap_allocator_t *ba, uint64_t phys_pml4, uint64_t virt, 
 	}
 }
 
+struct tlb_shootdown_info_t {
+	uint64_t source_addr;
+	uint64_t pending;
+};
+
+// this locks tlb_sd_info
+static spinlock_t tlb_sd_lock = SPINLOCK_INIT;
+static struct tlb_shootdown_info_t tlb_sd_info;
+
+void handle_tlb_shootdown(void) {
+	// invalidate the page
+	asm volatile("invlpg (%0)" : : "r"(tlb_sd_info.source_addr) : "memory");
+
+	// decrement the pending
+	__atomic_sub_fetch(&tlb_sd_info.pending, 1, __ATOMIC_RELEASE);
+}
+
 vmm_status_t vmm_unmap(uint64_t phys_pml4, uint64_t virt, uint64_t *phys_ret) {
 	if ((phys_pml4 == 0) || (phys_ret == NULL)) {
 		return VMM_ERR_NULL_FRAME;
@@ -173,7 +192,20 @@ vmm_status_t vmm_unmap(uint64_t phys_pml4, uint64_t virt, uint64_t *phys_ret) {
 
 	tbl[ idxs[3] ] = 0;
 
+	// invalidate the page on the current core
 	__asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
+	// this is now invalid locally. other cores need to
+	// invalidate their cores too
+	spinlock_lock(&tlb_sd_lock);
+	// fill the info struct
+	tlb_sd_info.source_addr = virt;
+	tlb_sd_info.pending = ((struct limine_mp_response*)get_boot_data(BOOT_MP))->cpu_count - 1;
+	// this makes the other cores call handle_tlb_shootdown
+	all_cores_ipi(0xa0);
+	// wait till the other cores are done
+	while (__atomic_load_n(&tlb_sd_info.pending, __ATOMIC_ACQUIRE))
+		asm volatile("pause");
+	spinlock_release(&tlb_sd_lock);
 
 	return VMM_OK;
 }

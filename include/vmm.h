@@ -79,4 +79,6 @@ void *phys_to_virt(uint64_t phys);
 
 uint64_t vmm_clone_table(bitmap_allocator_t *ba, uint64_t src_phys, int level);
 
+void handle_tlb_shootdown(void);
+
 #endif // !_VMM_H

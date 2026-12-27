@@ -23,7 +23,7 @@
 #include <apic.h>
 #include <limine.h>
 
-#define hcf() asm volatile("cli; hlt");
+#define hcf() asm volatile("cli; hlt")
 
 // this function sets up the syscall interface
 // sets up the memory for the userspace program

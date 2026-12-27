@@ -85,3 +85,15 @@ void all_cores_nmi(void) {
 	while (lapic_read(0x300) & (1u << 12))
 		asm volatile("pause");
 }
+
+// cause a ipi on all cores but the current one
+void all_cores_ipi(uint8_t vector) {
+	// wait if still pending
+	while (lapic_read(0x300) & (1u << 12))
+		asm volatile("pause");
+	// send the ipi
+	lapic_write(0x300, vector | (0b11 << 18));
+	// wait till finished
+	while (lapic_read(0x300) & (1u << 12))
+		asm volatile("pause");
+}
