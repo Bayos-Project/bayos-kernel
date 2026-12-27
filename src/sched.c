@@ -112,7 +112,6 @@ cpu_status_t *schedule(cpu_status_t *context, uint64_t b_timer) {
 		asm volatile("fxsave64 %0" : "=m"(orig->fpu_state));
 
 	if (!next) {
-		write_cr3(init_process.cr3);
 		return cpu->idle;
 	}
 
